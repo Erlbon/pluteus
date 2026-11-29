@@ -1,5 +1,7 @@
 # pluteus
 
+**Screenshots and downloads:** [erlbon.github.io/pluteus](https://erlbon.github.io/pluteus/)
+
 A small, filesystem-first book and comic server: browse your real folder tree, read it from an
 OPDS app, download files, with per-user logins. Python, no Java, low memory, no scanning step.
 Built as a light replacement for Ubooquity, for people who keep their library as plain folders on disk
