@@ -2,12 +2,16 @@
 
 **Screenshots and downloads:** [erlbon.github.io/pluteus](https://erlbon.github.io/pluteus/)
 
+**Download:** [latest release](https://github.com/Erlbon/pluteus/releases/latest) for Windows (installer, or one exe to run from anywhere) and Linux (x86_64); or run it in Docker (`Dockerfile`, `docker-compose.example.yml`).
+
+**Status:** released since 2026-10-13; feature complete, in daily use, being tested on real devices before 1.0. What changed in each release is in [CHANGELOG.md](pluteus/CHANGELOG.md). The full test suite runs before every push.
+
 A small, filesystem-first book and comic server: browse your real folder tree, read it from an
 OPDS app, download files, with per-user logins. Python, no Java, low memory, no scanning step.
 Built as a light replacement for Ubooquity, for people who keep their library as plain folders on disk
 (tested on about 10 TB of books and comics).
 
-**Status: 0.9.12, feature complete, in daily use, being tested on real devices before 1.0.** What comes after 1.0 (the random mix, then playlists) is in [docs/ROADMAP.md](docs/ROADMAP.md). Named after the *pluteus*, the sloping shelf or bookcase of a
+What comes after 1.0 (the random mix, then playlists) is in [docs/ROADMAP.md](docs/ROADMAP.md). Named after the *pluteus*, the sloping shelf or bookcase of a
 medieval library. Pronounced "PLOO-tee-us".
 
 ## What you get
