@@ -3,6 +3,7 @@ import logging
 import socket
 import struct
 import threading
+from dataclasses import replace
 
 import pytest
 from conftest import FAST, basic
@@ -23,7 +24,7 @@ def make_cfg(tmp_path, **server):
     books.mkdir()
     (books / "a.epub").write_bytes(b"x")
     (tmp_path / "comics").mkdir()                       # an empty library
-    data = {"server": {"data_dir": str(tmp_path / "data"), **server},
+    data = {"server": {"host": "0.0.0.0", "data_dir": str(tmp_path / "data"), **server},
             "roots": [{"name": "books", "path": str(books)}, {"name": "comics", "path": str(tmp_path / "comics")},
                       {"name": "gone", "path": str(tmp_path / "missing")}],
             "users": [{"name": "boss", "password_hash": hash_password("boss-password", **FAST), "admin": True, "roots": ["*"]},
@@ -78,6 +79,14 @@ def test_with_trust_proxy_on_nobody_is_local(tmp_path, fake_net):
 def test_site_port_and_base_path_are_in_the_addresses(tmp_path, fake_net):
     page = client(make_cfg(tmp_path, site_port=8100, base_path="/lib"), LOCAL).get("/lib/status").text
     assert "http://old-phone:8100/lib/" in page and "Port 8100" in page
+
+
+def test_only_addresses_the_server_listens_on_are_listed(tmp_path, fake_net):
+    cfg = make_cfg(tmp_path, host="127.0.0.1")
+    page = client(cfg, LOCAL).get("/status").text
+    assert "listens only on 127.0.0.1" in page and "<svg class='pl-qr'" not in page
+    page = client(replace(cfg, host="192.168.1.38"), LOCAL).get("/status").text
+    assert "http://192.168.1.38:8080/" in page and page.count("<svg class='pl-qr'") == 1
 
 
 def test_no_address_says_so(tmp_path, monkeypatch):

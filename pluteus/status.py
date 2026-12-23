@@ -198,14 +198,17 @@ def library_state(roots) -> list:
 # ---- the page -----------------------------------------------------------------------------------------------------------
 def collect(cfg, roots, started: float) -> dict:
     port = cfg.site_port or cfg.port
+    everywhere = cfg.host in ("", "0.0.0.0", "::")
     found = []
     for kind, ip in addresses():
+        if not everywhere and ip != cfg.host:              # the server does not listen on this one
+            continue
         name = tailscale_name(ip) if kind == "Tailscale" else ""
         found.append({"kind": kind, "ip": ip, "name": name,
                       "url": "http://%s:%d%s/" % (ip, port, cfg.base_path),
                       "name_url": "http://%s:%d%s/" % (name, port, cfg.base_path) if name else ""})
     return {"version": __version__, "port": port, "uptime": time.time() - started, "started": started,
-            "addresses": found, "libraries": library_state(roots), "log": list(RECENT.lines)}
+            "only_host": "" if everywhere else cfg.host, "addresses": found, "libraries": library_state(roots), "log": list(RECENT.lines)}
 
 
 STYLE = ("<style>.pl-status-addr{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}"
@@ -223,9 +226,15 @@ def render(ctx, d: dict) -> str:
         extra = "<br><span class='pl-muted'>%s</span>" % escape(a["url"]) if a["name_url"] else ""
         cards.append("<figure>%s<figcaption><b>%s</b><br><a class='pl-status-big' href='%s'>%s</a>%s</figcaption></figure>"
                      % (qr_svg(url), escape(a["kind"]), escape(url), escape(url), extra))
-    where = ("<div class='pl-status-addr'>%s</div>" % "".join(cards) if cards else
-             "<p>%s</p>" % _light("bad", "No network address found: is Wi-Fi on?"))
-    where += "<p class='pl-muted'>Port %d. Scan a code with another device, or type the address there.</p>" % d["port"]
+    if cards:
+        where, hint = "<div class='pl-status-addr'>%s</div>" % "".join(cards), "Scan a code with another device, or type the address there."
+    elif d["only_host"]:
+        where = "<p>%s</p>" % _light("warn", "Other devices cannot connect directly: the server listens only on %s." % d["only_host"])
+        hint = ("To let them in, set host = &quot;0.0.0.0&quot; in config.toml and restart Pluteus. Behind a reverse proxy, use the "
+                "proxy's address.")
+    else:
+        where, hint = "<p>%s</p>" % _light("bad", "No network address found: is Wi-Fi on?"), ""
+    where += "<p class='pl-muted'>Port %d. %s</p>" % (d["port"], hint)
     libs = _table(["Library", "Folder"], [[escape(r["name"]),
                                           _light("bad", "cannot be read") if not r["ok"] else
                                           _light("warn", "empty") if r["empty"] else _light("ok", "ok")] for r in d["libraries"]],
