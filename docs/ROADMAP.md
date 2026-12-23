@@ -456,4 +456,14 @@ owner: "working pretty well". The week's test (guide, section 10) is still to ru
 [Android developer verification](https://android-developers.googleblog.com/2026/03/android-developer-verification-rolling-out-to-all-developers.html),
 [Android Authority: first wave](https://androidauthority.com/android-sideloading-developer-verification-first-wave-rollout-3717921).
 
-**Next pluteus question number: 110.**
+**Status page with the address to connect to (owner, 2026-11-25, questions 110-113, all as recommended):** nothing on the phone
+showed which address and port to use.
+- **110A:** a page at `/status`, opened in Chrome on the phone through a home-screen shortcut, with every address and a QR code.
+  (A Termux:Widget button or a Termux:API notification can follow later.)
+- **111A:** built into pluteus itself, with tests, so every server without a screen has it and a later Android app shows the same page.
+- **112C:** open with no login from the machine itself (127.0.0.1 and no proxy headers, since a reverse proxy on the same machine
+  makes every visitor look local), and for signed-in admins from anywhere.
+- **113B:** the addresses, port and QR codes, the Tailscale name when it can be looked up, plus running since, version, each library
+  and whether its folder can be read, and the last 20 lines of the server log. Battery figures (Termux:API) are left out for now.
+
+**Next pluteus question number: 114.**

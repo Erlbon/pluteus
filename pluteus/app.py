@@ -36,6 +36,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
 from starlette.routing import Route
 
 from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, notes, officedoc, officesheet, opds, opds2, radio, relay, stationsave, streams, subtitles, tabular, thumbs, textview, uploads, vault, web, ziputil
+from . import status as statuspage
 from .auth import Authenticator
 from .bodies import read_limited
 from .cbz import CbzError
@@ -310,6 +311,7 @@ def _host_name_without_port(host: str) -> str:
 
 def create_app(cfg: Config, config_path: str | None = None, reload_interval: float = 2.0) -> Starlette:
     lib = Library(cfg)
+    statuspage.install_recent_log()                  # the status page shows the last lines of the log
     meta = MetaService(MetaCache(cfg.cache_dir or cfg.data_dir), enabled=cfg.metadata)
     state = StateDB(cfg.data_dir)
     auth = Authenticator(cfg.users, cfg.auth_cache_seconds, appkeys=state.get_appkey)
@@ -600,6 +602,29 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     # ---- public: health, assets, login -----------------------------------------
     async def healthz(request: Request):
         return PlainTextResponse("ok")
+
+    def local_visit(request: Request) -> bool:
+        """Opened on this machine itself (a browser on the phone that runs pluteus), not through a proxy. A reverse proxy on the
+        same machine makes every visitor look local, so any proxy header, or trust_proxy being on, means "not local"."""
+        if cfg.trust_proxy or any(h in request.headers for h in _PROXY_HEADERS):
+            return False
+        try:
+            return bool(request.client) and ipaddress.ip_address(request.client.host).is_loopback
+        except ValueError:
+            return False
+
+    async def status_page(request: Request):
+        """Where to connect from (addresses, QR codes) and whether the server is well: no login on the machine itself,
+        administrators only from anywhere else, and "not found" for everyone else (see status.py)."""
+        if not local_visit(request):
+            user, wait = await resolve(request)
+            if user is None:
+                return unauthorized(request, "web", wait)
+            if not user.admin:
+                return PlainTextResponse("Not found", 404)
+        data = await run_in_threadpool(statuspage.collect, cfg, list(lib.cfg.roots.values()), request.app.state.started)
+        ctx = web.Ctx(urls, "", cfg.theme if themes.exists(cfg.theme) else DEFAULT)
+        return HTMLResponse(statuspage.render(ctx, data), headers={"Cache-Control": "no-store"})
 
     def _file(base: Path, rel: str):
         parts = rel.split("/")
@@ -2382,6 +2407,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
 
     routes = [
         Route("/healthz", healthz),
+        Route("/status", status_page),
         Route("/static/{path:path}", static),
         Route("/favicon.ico", favicon),
         Route("/theme/{name}/{path:path}", theme_file),
