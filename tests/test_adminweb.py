@@ -129,7 +129,8 @@ def test_stylesheets_and_themes_are_public_and_nothing_admin_is_on_the_main_site
 
 
 # ---- status ------------------------------------------------------------------------------------------------------------------------
-def test_status_shows_libraries_uploads_and_state(admin, tmp_path):
+def test_status_shows_libraries_uploads_and_state(admin, tmp_path, monkeypatch):
+    monkeypatch.setattr("pluteus.adminweb.LOW_DISK", 0)              # a nearly full disk on this machine would turn the lights yellow
     client, app, _ = admin
     (tmp_path / "up" / "alice").mkdir(parents=True)
     (tmp_path / "up" / "alice" / "f.bin").write_bytes(b"x" * 3000)
