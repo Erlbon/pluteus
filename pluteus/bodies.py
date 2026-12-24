@@ -27,8 +27,9 @@ async def read_limited(request, limit: int):
     return b"".join(chunks)
 
 
-async def read_place(request):
-    """((locator, percent), None) from the JSON a reader or player saves its place with, or (None, the answer that says what is wrong)."""
+async def read_place(request, timed: bool = False):
+    """((locator, percent), None) from the JSON a reader or player saves its place with, or (None, the answer that says what is wrong).
+    timed: a place that comes from another server, which also says when it was saved: ((locator, percent, that time), None)."""
     if "application/json" not in request.headers.get("content-type", ""):
         return None, JSONResponse({"error": "a JSON body is required"}, 415)
     raw = await read_limited(request, 8192)
@@ -37,8 +38,9 @@ async def read_place(request):
     try:
         data = json.loads(raw)
         locator, percent = data["locator"], float(data["percent"])
+        when = float(data["updated"]) if timed else None
     except (ValueError, KeyError, TypeError):
-        return None, JSONResponse({"error": "expected {locator, percent}"}, 400)
-    if not isinstance(locator, str) or not locator or len(locator) > 2048 or percent != percent:
-        return None, JSONResponse({"error": "invalid locator or percent"}, 400)
-    return (locator, percent), None
+        return None, JSONResponse({"error": "expected {locator, percent%s}" % (", updated" if timed else "")}, 400)
+    if not isinstance(locator, str) or not locator or len(locator) > 2048 or percent != percent or (timed and not 0 < when < 4e9):
+        return None, JSONResponse({"error": "invalid locator, percent or time"}, 400)
+    return ((locator, percent, when) if timed else (locator, percent)), None

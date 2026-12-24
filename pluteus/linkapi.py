@@ -7,13 +7,16 @@ libraries, the adult marker, and video (off unless switched on for that server u
 A server user marked `trusted` (one of the owner's own servers, card 126A) may add `X-Pluteus-Reader: <user name, percent-encoded>`: the request is then
 answered as that user of this server, limited by the link as well (ServerUser.as_user), and an administrator reads as an ordinary user. A name
 that is not a user here, or a name sent on a link that is not trusted, is refused with 403 and a `reason` (`no-user`, `not-trusted`), never read as
-the guest. Without the header the link is the guest it always was. The key still reads only.
+the guest. Without the header the link is the guest it always was. The key reads, and writes one thing only: on a trusted link, the named
+reader's place in a book that reader may open here (/link/v1/progress).
 
   GET /link/v1                              the API version, what is supported, and the libraries this key may open
   GET /link/v1/browse/{library}[/{path}]    one page of a folder as JSON: ?page, ?per_page, ?sort=name|type|size|date, ?dir=desc
   GET /link/v1/dl/{library}/{path}          the file itself (Range works)
   GET /link/v1/cbz/{library}/{path}?page=N  one page of a comic, counted from 0
   GET /link/v1/thumb/{library}/{path}?w=    a book's cover as a small JPEG (only when this server has thumbnails on)
+  GET|PUT /link/v1/progress/{library}/{path}  the named reader's place ({locator, percent, updated}); PUT {locator, percent, updated} keeps it
+                                            unless this server holds one that is as new. Refused (403 `no-reader`) when the call names nobody.
   POST /link/v1/accept                      {"code": ...} -> {"key": ...}: the one door that needs no key (see accept below)
 
 A listing says, for every entry, `name`, `display`, `dir`, `size`, `mtime` and `adult` (the folder or one above it has the adult marker); a
@@ -33,7 +36,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import __version__, kinds, opds
-from .bodies import read_limited
+from .bodies import read_limited, read_place
 from .fs import SORTS, NotFound, sort_entries
 from .libraryroutes import _page_number, _parts, file_handlers
 
@@ -156,6 +159,30 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
         return JSONResponse({"library": root, "path": list(parts), "adult": adult, "page": page, "pages": pages, "total": len(entries),
                              "entries": [_entry(e, adult, adult_dirs, metas, comics) for e in shown]}, headers=NO_STORE)
 
+    async def place(request: Request, user):
+        """The named reader's place in one book of this server (card 130-132): GET to compare, PUT to save. It is the one thing a link key writes, and only
+        for a reader the trusted link names, in a book that reader may open here (checked as the site's own /api/progress checks it, with the reader's
+        rights cut down by the link). The one saved last wins; a time in the future counts as now."""
+        if READER not in request.headers:
+            return refused("no-reader", "a place belongs to a named reader, and this link names nobody")
+        root = request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
+        path = "/".join(await run_in_threadpool(lib.canonical_parts, user, root, info, parts))
+        if request.method == "PUT":
+            got, bad = await read_place(request, timed=True)
+            if bad:
+                return bad
+            locator, percent, when = got
+
+            def store() -> bool:
+                kept = state.put_progress_if_newer(user.name, root, path, locator, percent, when)
+                if kept and percent >= 0.98:                      # finished: it leaves the "Read next" list, as on the site
+                    state.shelf_remove(user.name, "next", root, path)
+                return kept
+            return JSONResponse({"ok": True, "stored": await run_in_threadpool(store)}, headers=NO_STORE)
+        return JSONResponse(await run_in_threadpool(state.get_progress, user.name, root, path) or {}, headers=NO_STORE)
+
     cbz_page, thumb, download = file_handlers(cfg=cfg, lib=lib, meta=meta, make_thumb_in_turn=make_thumb_in_turn)
 
     def a_file(handler):
@@ -175,4 +202,5 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
         Route("/link/v1/dl/{root}/{path:path}", served(a_file(download))),
         Route("/link/v1/cbz/{root}/{path:path}", served(a_file(cbz_page))),
         Route("/link/v1/thumb/{root}/{path:path}", served(a_file(thumb))),
+        Route("/link/v1/progress/{root}/{path:path}", served(a_file(place)), methods=["GET", "PUT"]),
     ]

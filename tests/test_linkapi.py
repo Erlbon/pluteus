@@ -12,7 +12,7 @@ from conftest import basic
 from epub_factory import make_epub
 from starlette.testclient import TestClient
 
-from pluteus import linkclient
+from pluteus import linkclient, linkedroutes
 from pluteus import state as state_module
 from pluteus.adminapp import create_admin_app
 from pluteus.app import create_app
@@ -731,8 +731,7 @@ def test_a_link_marked_on_both_sides_reads_as_the_user_of_the_same_name_and_one_
         refused = site.get(address, headers=STRANGER)                                       # no user of that name on Home: said so, nothing shown
         assert refused.status_code == 403 and "Home has no user named stranger" in refused.text and "a.epub" not in refused.text, address
     assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 200 and calls[-1][2] == "reader"
-    made = len(calls)
-    assert save_place(site, READER, "a.epub", "cfi", 0.5).status_code == 200 and len(calls) == made        # the place stays here: the key writes nothing
+    assert save_place(site, READER, "a.epub", "cfi", 0.5).status_code == 200 and calls[-1][:3] == ("PUT", "/link/v1/progress/books/a.epub", "reader")
     home_config.write_text(home_config.read_text(encoding="utf-8").replace('name = "reader"\n', 'name = "readerx"\n'), encoding="utf-8", newline="")
     gone = site.get("/linked/Home/browse/books", headers=READER)                              # removed on Home: refused, never the guest's view
     assert gone.status_code == 403 and "Home has no user named reader." in gone.text and "a.epub" not in gone.text
@@ -797,3 +796,141 @@ def test_a_state_database_made_before_the_trust_tick_opens_with_its_rows(tmp_pat
     assert list(state.linked_list()) == ["Home"] and state.linked_seen_all() == {"Home": {"reader"}} and state.linked_trusted() == set()
     state.linked_trust_set("Home", True)
     assert state.linked_trusted() == {"Home"}
+
+
+# ---- step 5b: the place goes to the server that owns the book (cards 130A, 131B, 132A) -------------------------------------------------------
+def own_pair(tmp_path, monkeypatch, trusted_here=True):
+    """(receiving app, its site, its admin page, the sharing site, the calls): both sides have marked the link as one of their own, "reader" and
+    "grownup" are ticked, and each of them has a user of that name on Home. trusted_here=False leaves this side's tick off (a guest link)."""
+    made = linked_pair(tmp_path, monkeypatch, sharing_users=SHARING_READERS, trusted=True)
+    tick(made[2], "Home", "reader", "grownup")
+    if trusted_here:
+        made[2].post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    return made
+
+
+def age(db, table, seconds):
+    db._write("UPDATE %s SET updated=updated-?" % table, (seconds,))
+
+
+def test_a_place_saved_on_a_trusted_link_lands_on_the_server_that_owns_the_book_and_the_newer_of_two_places_is_the_one_a_reader_gets(tmp_path, monkeypatch):
+    receiving, site, admin, home, calls = own_pair(tmp_path, monkeypatch)
+    here, there = receiving.state.state, home.app.state.state
+    assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 200
+    assert save_place(site, READER, "a.epub", "cfi:1", 0.3).status_code == 200
+    kept = here.linked_place("reader", "Home", "books", "a.epub", True)
+    assert there.get_progress("reader", "books", "a.epub") == {"locator": "cfi:1", "percent": 0.3, "updated": kept["updated"]}     # under the reader's own name
+    assert there.get_progress("grownup", "books", "a.epub") is None and there.get_progress("lover", "books", "a.epub") is None
+    made = len(calls)
+    assert "read/books/a.epub" in site.get("/", headers=READER).text and len(calls) == made             # "Continue reading": this copy, no call (130A)
+    age(here, "linkedprogress", 100)                                                                    # someone reads on Home itself, later
+    there.put_progress("reader", "books", "a.epub", "cfi:9", 0.9)
+    assert place(site, READER, "a.epub").json()["locator"] == "cfi:9"                                    # the newer one is given ...
+    assert here.linked_place("reader", "Home", "books", "a.epub", True)["locator"] == "cfi:9" and "90%" in site.get("/", headers=READER).text   # ... and kept here
+    there.shelf_add("reader", "next", "books", "a.epub", False)
+    assert save_place(site, READER, "a.epub", "cfi:end", 1).status_code == 200
+    assert there.get_progress("reader", "books", "a.epub")["locator"] == "cfi:end" and there.shelf_list("reader", "next") == []   # a finished book leaves "Read next" there
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (200, b'{"locator": "evil", "percent": 7, "updated": %d}' % (time.time() + 5)))
+    assert place(site, READER, "a.epub").json()["locator"] == "cfi:end"                                  # what comes back is checked: percent 7 is no place
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (200, b'{"locator": "far", "percent": 0.5, "updated": %d}' % (time.time() + 86400)))
+    got = place(site, READER, "a.epub").json()
+    assert got["locator"] == "far" and got["updated"] <= time.time()                                     # a time in the future over there counts as now
+
+
+def test_the_link_key_writes_only_the_named_readers_place_in_a_book_that_reader_may_open_and_the_one_saved_last_wins(tmp_path):
+    site, config, key = own_sharing(tmp_path)
+    owned = site.app.state.state
+    (tmp_path / "sharing" / "comics" / "c.epub").write_bytes(b"x")
+    (tmp_path / "sharing" / "books" / "Kids" / "g.txt").write_bytes(b"g")
+
+    def put(who, path, headers=None, **body):
+        return site.put("/link/v1/progress/" + path, json={"locator": "cfi", "percent": 0.5, "updated": time.time(), **body},
+                        headers={**(headers or as_reader(key, who)), **ORIGIN})
+
+    def rows() -> int:
+        return owned._one("SELECT COUNT(*) FROM progress")[0]
+    assert put("bob", "books/Kids/f.txt").json() == {"ok": True, "stored": True} and owned.get_progress("bob", "books", "Kids/f.txt")["locator"] == "cfi"
+    assert site.get("/link/v1/progress/books/Kids/f.txt", headers=as_reader(key, "bob")).json()["percent"] == 0.5
+    assert site.get("/link/v1/progress/books/Kids/f.txt", headers=as_reader(key, "cara")).json() == {}      # another user's place is not there to read
+    assert put("", "books/Kids/f.txt", headers=key).json()["reason"] == "no-reader" and rows() == 1          # the link that names nobody has no place
+    assert put("ghost", "books/Kids/f.txt").json()["reason"] == "no-user" and rows() == 1
+    plain, _, plain_key = own_sharing(tmp_path / "plain", link='roots = ["books", "comics"]\nadult = true\n')
+    assert plain.put("/link/v1/progress/books/Kids/f.txt", json={"locator": "x", "percent": 0.1, "updated": time.time()},
+                     headers={**as_reader(plain_key, "cara"), **ORIGIN}).json()["reason"] == "not-trusted"
+    assert plain.app.state.state._one("SELECT COUNT(*) FROM progress")[0] == 0                                # a guest link writes nothing
+    for who, path in (("bob", "books/Adult%20Shelf/f.txt"), ("bob", "comics/c.epub"), ("bob", "books/Staff/f.txt"), ("bob", "books/film.mp4"),
+                      ("alice", "books/Staff/f.txt"), ("cara", "books/Staff/f.txt"), ("bob", "books/Kids/missing.txt"), ("bob", "books/Kids")):
+        assert put(who, path).status_code == 404, (who, path)                                              # not a book that reader may open here
+    assert rows() == 1 and put("bob", "books/Club/f.txt").status_code == 200 and put("cara", "books/Adult%20Shelf/f.txt").status_code == 200 and rows() == 3
+    for bad in ({"locator": ""}, {"locator": "x" * 2049}, {"percent": "no"}, {"updated": "no"}, {"updated": 0}):
+        assert put("bob", "books/Kids/f.txt", **bad).status_code == 400, bad
+    nan = site.put("/link/v1/progress/books/Kids/f.txt", content=b'{"locator": "x", "percent": NaN, "updated": 1}',
+                   headers={**as_reader(key, "bob"), **ORIGIN, "Content-Type": "application/json"})
+    assert nan.status_code == 400
+    assert site.put("/link/v1/progress/books/Kids/f.txt", content=b"x", headers={**as_reader(key, "bob"), **ORIGIN}).status_code == 415
+    for method in ("POST", "DELETE"):
+        assert site.request(method, "/link/v1/progress/books/Kids/f.txt", headers={**as_reader(key, "bob"), **ORIGIN}).status_code == 405
+    now = time.time()
+    assert put("bob", "books/Kids/g.txt", locator="newer", updated=now - 10).json()["stored"] is True
+    assert put("bob", "books/Kids/g.txt", locator="older", updated=now - 100).json()["stored"] is False       # the one saved last wins
+    assert owned.get_progress("bob", "books", "Kids/g.txt")["locator"] == "newer"
+    assert put("bob", "books/Kids/g.txt", locator="future", updated=now + 86400).json()["stored"] is True      # a clock that runs ahead counts as now
+    assert now <= owned.get_progress("bob", "books", "Kids/g.txt")["updated"] <= time.time()
+
+
+def test_a_place_saved_while_the_other_server_was_out_goes_over_by_itself_when_it_answers_again_and_nothing_else_is_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(linkedroutes, "RETRY_AFTER", 0.05)
+    receiving, site, admin, home, calls = own_pair(tmp_path, monkeypatch, trusted_here=False)
+    here, there = receiving.state.state, home.app.state.state
+    assert site.get("/linked/Home/read/books/c.cbz?pages=2", headers=READER).status_code == 200
+    assert save_place(site, READER, "c.cbz", "page:1", 0.5).status_code == 200                              # saved on the guest link, before it was trusted
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 200
+    working = linkclient.send
+
+    def out(*args, **kwargs):
+        raise linkclient.LinkError("testserver cannot be reached (ConnectionRefusedError).")
+    monkeypatch.setattr(linkclient, "send", out)
+    assert save_place(site, READER, "a.epub", "cfi:2", 0.2).status_code == 200 and save_place(site, READER, "a.epub", "cfi:3", 0.3).status_code == 200
+    assert [r["locator"] for r in here.linked_waiting(10)] == ["cfi:3"] and there.get_progress("reader", "books", "a.epub") is None
+    assert "read/books/a.epub" in site.get("/", headers=READER).text                                        # reading on and "Continue reading" do not need it
+    monkeypatch.setattr(linkclient, "send", working)
+    for _ in range(100):
+        if not here.linked_waiting(10) and not [t for t in threading.enumerate() if t.name == "pluteus-linked-places"]:
+            break
+        time.sleep(0.05)
+    assert there.get_progress("reader", "books", "a.epub")["locator"] == "cfi:3"                            # the last one, soon after the server answered
+    assert there.get_progress("reader", "books", "c.cbz") is None                                            # saved before the link was trusted: not sent by itself
+    monkeypatch.setattr(linkclient, "send", out)
+    assert save_place(site, READER, "a.epub", "cfi:4", 0.4).status_code == 200 and len(here.linked_waiting(10)) == 1
+    tick(admin, "Home", "grownup")
+    assert here.linked_waiting(10) == []                                                                     # a reader who no longer sees the server sends nothing
+
+
+def test_a_place_saved_before_the_link_was_trusted_goes_over_when_its_book_is_opened_and_only_if_it_is_newer_and_a_refusal_is_not_tried_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(linkedroutes, "RETRY_AFTER", 3600)
+    receiving, site, admin, home, calls = own_pair(tmp_path, monkeypatch, trusted_here=False)
+    here, there = receiving.state.state, home.app.state.state
+    for book in ("a.epub", "c.cbz?pages=2"):
+        assert site.get("/linked/Home/read/books/" + book, headers=READER).status_code == 200
+        assert save_place(site, READER, book.split("?")[0], "mine", 0.4).status_code == 200
+    assert [c for c in calls if c[0] == "PUT"] == []                                                         # a guest link: never sent (121B)
+    age(here, "linkedprogress", 100)
+    there.put_progress("reader", "books", "c.cbz", "theirs", 0.8)                                            # read on Home later than here
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    assert here.linked_waiting(10) == [] and there.get_progress("reader", "books", "a.epub") is None         # trusted now: still nothing goes by itself
+    assert place(site, READER, "a.epub").json()["locator"] == "mine" and there.get_progress("reader", "books", "a.epub")["locator"] == "mine"
+    assert place(site, READER, "c.cbz").json()["locator"] == "theirs" and there.get_progress("reader", "books", "c.cbz")["locator"] == "theirs"
+    assert here.linked_place("reader", "Home", "books", "c.cbz", True)["locator"] == "theirs"
+    assert [c[:2] for c in calls if c[0] == "PUT"] == [("PUT", "/link/v1/progress/books/a.epub")]            # the older one here was not sent
+    config = tmp_path / "sharing" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('name = "reader"\n', 'name = "readerx"\n'), encoding="utf-8", newline="")
+    assert save_place(site, READER, "a.epub", "later", 0.5).status_code == 200                              # no user of that name on Home any more: kept here only
+    assert calls[-1][0] == "PUT" and here.linked_waiting(10) == [] and here.linked_place("reader", "Home", "books", "a.epub", True)["locator"] == "later"
+    config.write_text(config.read_text(encoding="utf-8").replace('name = "readerx"\n', 'name = "reader"\n'), encoding="utf-8", newline="")
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (_ for _ in ()).throw(linkclient.LinkError("no")))
+    save_place(site, READER, "a.epub", "later still", 0.6)
+    assert len(here.linked_waiting(10)) == 1
+    admin.post("/users/linked/trust", content="name=Home", headers=ADMIN)                                    # trust off: what waited is a place from before the trust
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    assert here.linked_waiting(10) == []

@@ -528,8 +528,9 @@ def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> 
             "it and add it again).</p><p class='pl-muted'><b>One of my own servers</b> is for a server you run yourself: it may then say which "
             "of this server's users is reading, and reads as that user, limited by what you gave this server user as well (the folders both "
             "allow, adult only when both have it). Administrators read as ordinary users, so a folder for administrators only (<code>.private</code>) "
-            "stays closed unless the file names that user. Both servers must agree: this tick here, and the tick &ldquo;tell it who is reading&rdquo; "
-            "on the other server. Leave it off for a friend's server: it then reads as the one guest.</p>"
+            "stays closed unless the file names that user. The other server may also save that user's reading place in a book the user may "
+            "open here, under the user's name; it can write nothing else. Both servers must agree: this tick here, and the tick "
+            "&ldquo;tell it who is reading&rdquo; on the other server. Leave it off for a friend's server: it then reads as the one guest.</p>"
             "<p class='pl-muted'><b>Make an invite</b> and paste it on the other server (Linked servers, below). "
             "It works once and for %d minutes; the two servers then swap the key themselves, so nobody copies it. A key this server user "
             "already has stops working when the new one is made.</p>" % (StateDB.LINK_INVITE_SECONDS // 60))
@@ -581,6 +582,8 @@ def _linked_servers_box(linked: dict, usernames: list, seen: dict, trusted: set)
             "one of your own: tick <b>Own server</b> to tell it which of this server's users is reading. That server must have marked the "
             "link as its own too (on its Users page); until it has, its pages here say so and show nothing. Each user then reads there "
             "as the user of the same name: that user must exist there, and only what both the link and that user may open is shown. "
+            "The place a user saves in a book of that server also goes to it, under the user's name (a place it could not take is sent "
+            "again soon after it answers; places saved here before the tick go over when each book is next opened). "
             "Someone who signed in nowhere (<code>anonymous_user</code>) is never named. Linking again with a new invite starts with the tick off.</p>")
     return _box("Linked servers", table + paste + note)
 

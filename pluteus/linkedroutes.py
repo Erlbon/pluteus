@@ -11,8 +11,12 @@ server never reads that server's files. The pages are the ordinary folder page a
   /linked/<server>/api/progress/...         the readers' place in a linked book
   /linked/<server>/dismiss/...              takes a linked book off the home page's list
 
-The place in a linked book is kept here (state.linked_opened and on) and never sent to the other server; keeping it and listing unfinished
-books on the home page make no call. Opening a book does: it asks for the folder's adult mark, which is stored with the place.
+The place in a linked book is kept here (state.linked_opened and on); keeping it and listing unfinished books on the home page make no call, so
+"Continue reading" always comes from this copy. Opening a book does: it asks for the folder's adult mark, which is stored with the place.
+On a plain guest link the place stays here and is never sent (card 121B). On a trusted link (this server names the reader, card 126A) the place
+also goes to the server that owns the book, under the reader's name (cards 90, 130A-132A): saved here first, then sent; a place the other server
+did not take waits (state.linked_waiting) and a small background thread sends it soon after that server answers again (131B); when a book is
+opened, the newer of the two places is the one given to the reader, and this server's goes over if it is the newer (132A).
 
 Who sees a server is ticked on the admin Users tab (state.linked_seen_set); anyone else gets "not found", also by direct address. Everyone
 reads as one guest on the other server, so the 18+ rule is kept here as well: a user without the adult right never gets an entry or a folder
@@ -27,8 +31,10 @@ import dataclasses
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
+import threading
 import time
 from urllib.parse import quote, urlencode
 
@@ -50,7 +56,9 @@ IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif
 ETAG = re.compile(r'(?:W/)?"[^"\r\n]{1,100}"')
 CONTENT_RANGE = re.compile(r"bytes (?:\d+-\d+|\*)/(?:\d+|\*)")
 ONE_DAY = re.compile(r"private, max-age=\d{1,9}")
-ADULT_KEPT = 60                  # seconds a folder's adult mark is remembered, so a page of covers does not ask for it once per cover
+log = logging.getLogger("pluteus.linkedroutes")
+ADULT_KEPT = 60                 # seconds a folder's adult mark is remembered, so a page of covers does not ask for it once per cover
+RETRY_AFTER = 30.0               # seconds between the tries to send places that did not go over (card 131B)
 
 
 class Problem(Exception):
@@ -117,6 +125,23 @@ def _meta(meta: dict) -> dict:
     authors = meta.get("authors")
     return {"title": _text(meta.get("title")), "authors": [_text(a) for a in authors[:10]] if isinstance(authors, list) else [],
             "series": _text(meta.get("series")), "series_index": _text(meta.get("series_index"))}
+
+
+def _their_place(body: bytes):
+    """(locator, percent, saved at) from the place the owning server gave back, or None when it has none or what came is not a place. The time is
+    cut to now, so a clock that runs ahead over there cannot make its place the newest for ever."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    locator, percent, saved = data.get("locator"), data.get("percent"), data.get("updated")
+    if not isinstance(locator, str) or not 0 < len(locator) <= 2048:
+        return None
+    if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in (percent, saved)) or not (0 <= percent <= 1 and 0 < saved < 4e9):
+        return None
+    return locator, float(percent), min(float(saved), time.time())
 
 
 def _listing(items: list, parts: tuple, may_adult: bool) -> tuple:
@@ -189,6 +214,10 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         (the tick on its row), else "" (the guest). Someone who signed in nowhere (anonymous_user) is never named (card 129A). NotFound when the
         server is not theirs to see, or not there."""
         must_see(user, name)
+        return link_for(user.name, name)
+
+    def link_for(username: str, name: str) -> tuple:
+        """target() for a user name, without asking whether they see the server (the background job has checked that in SQL)."""
         found = state.linked_get(name)
         if found is None:
             raise NotFound("no such linked server")
@@ -197,8 +226,8 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             key = link_vault().open(blob, "linked", name)["key"]
         except vault.VaultError as e:
             raise Problem("The key kept for %s cannot be opened (%s). An administrator can link it again with a new invite." % (name, e), 500)
-        named = name in state.linked_trusted() and user.name != cfg.anonymous_user
-        return address, key, user.name if named else ""
+        named = name in state.linked_trusted() and username != cfg.anonymous_user
+        return address, key, username if named else ""
 
     def unreachable(name: str, error: LinkError) -> Problem:
         seen(name, False)
@@ -401,6 +430,89 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         must_see(user, request.path_params["server"])
         return user.name, request.path_params["server"], request.path_params["root"], "/".join(_parts(request.path_params["path"]))
 
+    working, running = threading.Lock(), [False]
+
+    def deliver(username: str, name: str, root: str, path: str, locator: str, percent: float, updated: float) -> bool:
+        """Send this user's place in one book to the server that owns it, on a link that names the reader (a guest link keeps the place here: nothing
+        is sent). True when it is settled: taken, or refused in a way another try would not change (no such user, book or key there). False when
+        the server cannot be reached or fails itself: the place waits for the background job."""
+        try:
+            address, key, reader = link_for(username, name)
+            if not reader:
+                return True
+            status, _ = linkclient.send(address, "PUT", _api_path("progress", root, tuple(path.split("/"))), key, reader=reader,
+                                        body={"locator": locator, "percent": percent, "updated": updated})
+        except (LinkError, Problem) as e:
+            if isinstance(e, LinkError):
+                seen(name, False)
+            state.linked_unsent(username, name, root, path)
+            keep_trying()
+            return False
+        seen(name, True)
+        if status >= 500:
+            state.linked_unsent(username, name, root, path)
+            keep_trying()
+            return False
+        state.linked_sent(username, name, root, path, updated)
+        return True
+
+    def send_waiting() -> None:
+        """One round: every place that is waiting goes to its server; a server that does not answer is left alone until the next round."""
+        down = set()
+        for r in state.linked_waiting(100):
+            if r["name"] not in down and not deliver(r["username"], r["name"], r["root"], r["path"], r["locator"], r["percent"], r["updated"]):
+                down.add(r["name"])
+
+    def keep_trying() -> None:
+        """Starts the thread that sends waiting places every RETRY_AFTER seconds until none is left (card 131B). One at a time."""
+        def run() -> None:
+            while True:
+                time.sleep(RETRY_AFTER)
+                try:
+                    send_waiting()
+                except Exception:                                # the thread must not end with `running` still set: places would wait for ever
+                    log.exception("sending waiting places to a linked server failed")
+                with working:
+                    if not state.linked_waiting(1):
+                        running[0] = False
+                        return
+        with working:
+            if running[0]:
+                return
+            running[0] = True
+        threading.Thread(target=run, name="pluteus-linked-places", daemon=True).start()
+
+    if state.linked_waiting(1):                                  # places left waiting when this server was stopped
+        keep_trying()
+
+    def newest(user, book: tuple, saved: dict) -> dict:
+        """The place to give a reader who opens a book on a trusted link: the newer of this server's copy and the owner's. The owner's, when newer,
+        is kept here too (the home page's list). This server's, when newer (saved before the link was trusted, or while the owner was out), goes
+        over now (card 132A). Without an answer from the owner the copy here is given."""
+        username, name, root, path = book
+        parts = tuple(path.split("/"))
+        try:
+            address, key, reader = link_for(username, name)
+            if not reader:
+                return saved
+            status, body = linkclient.send(address, "GET", _api_path("progress", root, parts), key, reader=reader)
+        except Problem:
+            return saved
+        except LinkError:
+            seen(name, False)
+            return saved
+        seen(name, True)
+        if status != 200:
+            return saved
+        theirs, mine = _their_place(body), saved.get("updated", 0)
+        if theirs and theirs[2] > mine:
+            state.linked_place_put(*book, user.adult, theirs[0], theirs[1], theirs[2])
+            state.linked_sent(*book, theirs[2])
+            return {"locator": theirs[0], "percent": theirs[1], "updated": theirs[2]}
+        if mine and (not theirs or theirs[2] < mine):
+            deliver(*book, saved["locator"], saved["percent"], mine)
+        return saved
+
     @guarded("api")
     async def progress(request: Request, user):
         book = await run_in_threadpool(the_book, request, user)
@@ -408,13 +520,15 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             place, refused = await read_place(request)
             if refused:
                 return refused
-            if not await run_in_threadpool(state.linked_place_put, *book, user.adult, *place):
+            now = time.time()
+            if not await run_in_threadpool(state.linked_place_put, *book, user.adult, *place, now):
                 raise NotFound("not a book this user opened")
+            await run_in_threadpool(deliver, *book, *place, now)
             return JSONResponse({"ok": True})
         saved = await run_in_threadpool(state.linked_place, *book, user.adult)
         if saved is None:
             raise NotFound("not a book this user opened")
-        return JSONResponse(saved)
+        return JSONResponse(await run_in_threadpool(newest, user, book, saved))
 
     @guarded("web")
     async def dismiss(request: Request, user):

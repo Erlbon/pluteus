@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS linkedprogress (
     username TEXT NOT NULL, name TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, adult INTEGER NOT NULL, pages INTEGER NOT NULL,
     locator TEXT NOT NULL DEFAULT '', percent REAL NOT NULL DEFAULT 0, updated REAL NOT NULL DEFAULT 0, dismissed REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (username, name, root, path));
+CREATE TABLE IF NOT EXISTS linkedsent (
+    username TEXT NOT NULL, name TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, sent REAL NOT NULL,
+    PRIMARY KEY (username, name, root, path));
 CREATE TABLE IF NOT EXISTS streams (username TEXT NOT NULL, name TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL,
     PRIMARY KEY (username, name));
 CREATE TABLE IF NOT EXISTS shelves (
@@ -191,6 +194,18 @@ class StateDB:
         self._write("INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?,?)",
                     (username, root, path, locator, min(1.0, max(0.0, float(percent))), now))
 
+    def put_progress_if_newer(self, username: str, root: str, path: str, locator: str, percent: float, when: float, now=None) -> bool:
+        """The place a trusted link brings from another server, saved at `when` there: kept only when no place here is as new, so the one saved last
+        wins. A time in the future (a clock that runs ahead) counts as now. False when this server's place is the newer one."""
+        now = time.time() if now is None else now
+        when = min(when, now)
+        with self._lock, self._db:
+            row = self._db.execute("SELECT updated FROM progress WHERE username=? AND root=? AND path=?", (username, root, path)).fetchone()
+            if row and row[0] >= when:
+                return False
+            self._db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?,?)", (username, root, path, locator, min(1.0, max(0.0, float(percent))), when))
+        return True
+
     def recent_progress(self, username: str, limit: int = 20) -> list:
         """The files this user has a saved position in, newest first, leaving out the ones they removed from the home
         page list (see dismiss_progress) unless they have been opened again since."""
@@ -278,7 +293,7 @@ class StateDB:
     # Every table that holds rows per user name. A name that leaves the configuration takes all of them with it, so a new
     # user who is later given the same name starts empty (purge_user). A new per-user table must be added here.
     USER_TABLES = ("sessions", "devices", "appkeys", "streams", "playqueue", "progress", "dismissed", "prefs", "shelves",
-                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen", "linkedprogress")
+                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen", "linkedprogress", "linkedsent")
 
     def purge_user(self, username: str) -> int:
         """Delete everything kept for one user name: sessions and known devices, the app key, stored stream logins, the
@@ -381,6 +396,7 @@ class StateDB:
         with self._lock, self._db:
             self._db.execute("INSERT OR REPLACE INTO linkedservers VALUES (?,?,?,?,?)", (name, address, blob, key_id, time.time() if now is None else now))
             self._db.execute("DELETE FROM linkedtrust WHERE name=?", (name,))
+            self._db.execute("DELETE FROM linkedsent WHERE name=?", (name,))
 
     def linked_list(self) -> dict:
         """{name: (address, when it was linked)}."""
@@ -396,11 +412,19 @@ class StateDB:
             self._db.execute("DELETE FROM linkedseen WHERE name=?", (name,))
             self._db.execute("DELETE FROM linkedtrust WHERE name=?", (name,))
             self._db.execute("DELETE FROM linkedprogress WHERE name=?", (name,))
+            self._db.execute("DELETE FROM linkedsent WHERE name=?", (name,))
             return self._db.execute("DELETE FROM linkedservers WHERE name=?", (name,)).rowcount
 
     def linked_trust_set(self, name: str, trusted: bool) -> None:
-        """Whether this server tells the linked server `name` who is reading (card 126A). Off until switched on; a row means on."""
-        self._write("INSERT OR IGNORE INTO linkedtrust VALUES (?)" if trusted else "DELETE FROM linkedtrust WHERE name=?", (name,))
+        """Whether this server tells the linked server `name` who is reading (card 126A). Off until switched on; a row means on. Switching it off
+        also forgets which places were sent: what is read while it is off is a place saved before the link was trusted when it is switched on again
+        (linked_waiting leaves it alone; it goes over when its book is next opened, card 132A)."""
+        with self._lock, self._db:
+            if trusted:
+                self._db.execute("INSERT OR IGNORE INTO linkedtrust VALUES (?)", (name,))
+            else:
+                self._db.execute("DELETE FROM linkedtrust WHERE name=?", (name,))
+                self._db.execute("DELETE FROM linkedsent WHERE name=?", (name,))
 
     def linked_trusted(self) -> set:
         return {r[0] for r in self._all("SELECT name FROM linkedtrust")}
@@ -445,6 +469,25 @@ class StateDB:
         return self._write("UPDATE linkedprogress SET locator=?, percent=?, updated=? WHERE username=? AND name=? AND root=? AND path=? AND adult<=?",
                            (locator, min(1.0, max(0.0, percent)), time.time() if now is None else now,
                             username, name, root, path, int(may_adult))) > 0
+
+    # linkedsent: for a trusted link, the time of the place that was last settled with the server that owns the book (delivered, or refused for good).
+    # A place saved here after that time is waiting. A book with no row here was last read before the link was trusted: it is not waiting.
+    def linked_sent(self, username: str, name: str, root: str, path: str, updated: float) -> None:
+        self._write("INSERT INTO linkedsent VALUES (?,?,?,?,?) ON CONFLICT (username, name, root, path) DO UPDATE SET sent=MAX(sent, excluded.sent)",
+                    (username, name, root, path, updated))
+
+    def linked_unsent(self, username: str, name: str, root: str, path: str) -> None:
+        """The place saved here could not go over: it is waiting (a row that holds a time before any place)."""
+        self._write("INSERT OR IGNORE INTO linkedsent VALUES (?,?,?,?,0)", (username, name, root, path))
+
+    def linked_waiting(self, limit: int) -> list:
+        """The places saved here for a server this server names its readers to, that have not gone over, oldest first. Only users who still see
+        that server count."""
+        rows = self._all("SELECT p.username, p.name, p.root, p.path, p.locator, p.percent, p.updated FROM linkedprogress p "
+                         "JOIN linkedsent s ON s.username=p.username AND s.name=p.name AND s.root=p.root AND s.path=p.path "
+                         "WHERE p.locator<>'' AND s.sent<p.updated "
+                         "AND p.name IN (SELECT name FROM linkedseen WHERE username IN (p.username, ?)) ORDER BY p.updated LIMIT ?", (self.EVERYONE, limit))
+        return [dict(zip(("username", "name", "root", "path", "locator", "percent", "updated"), r)) for r in rows]
 
     def linked_dismiss(self, username: str, name: str, root: str, path: str, now=None) -> None:
         """As dismiss_progress: off the home page list until it is read again, the place is kept."""
