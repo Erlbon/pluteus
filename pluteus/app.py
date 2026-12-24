@@ -43,6 +43,7 @@ from .cbz import CbzError
 from .config import MIME_TYPES, UPLOADS_ROOT, Config
 from .fs import Library, NotFound, PathError, Unavailable, clamp_time, longpath
 from .libraryroutes import _page_number, _parts, library_routes, not_modified
+from .linkapi import link_routes
 from .logingate import LoginGate
 from .meta import MetaCache, MetaService
 from .ratelimit import FailureLimiter
@@ -284,8 +285,11 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     login_gate = LoginGate()
     themes = Themes(cfg.themes_dir)
 
+    link_users = {"now": cfg.server_users}      # the servers that may link in, with their rights, as the config file has them now
+
     def config_reloaded(new_cfg: Config) -> None:
         lib.set_roots(new_cfg.roots, new_cfg.subsonic_uploads)
+        link_users["now"] = new_cfg.server_users
         state.purge_link_keys(set(new_cfg.server_users))        # a removed server user's key stops working with the reload
 
     reloader = UsersReloader(config_path, auth, reload_interval, on_config=config_reloaded,
@@ -526,6 +530,29 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                             headers={**challenge, "Cache-Control": "no-store"})
         return PlainTextResponse("Authentication required", 401, headers=challenge)
 
+    async def answer(request: Request, call):
+        """Await one handler's answer, turning what the library raises into the right status. The site's logins and the link API share it."""
+        try:
+            return await call
+        except PathError:
+            return PlainTextResponse("Bad path", 400)
+        except NotFound:
+            return PlainTextResponse("Not found", 404)
+        except FileNotFoundError:               # the file vanished between the check and the read
+            return PlainTextResponse("Not found", 404)
+        except Unavailable as e:                # the share is offline: not the caller's fault, and worth trying again
+            log.warning("%s %s: the library storage is not available (%s)", request.method, request.url.path, e)
+            return PlainTextResponse("The library storage is not available right now.", 503,
+                                     headers={"Retry-After": "30"})
+        except OSError as e:                    # permission denied, disk full, a socket error inside the handler, ...
+            offline = isinstance(e, (TimeoutError, ConnectionError)) or e.errno in _OFFLINE_ERRNOS \
+                or getattr(e, "winerror", None) in _OFFLINE_WINERRORS
+            log.warning("%s %s failed: %r", request.method, request.url.path, e)
+            if offline:
+                return PlainTextResponse("The library storage is not available right now.", 503,
+                                         headers={"Retry-After": "30"})
+            return PlainTextResponse("The server could not do that (the reason is in its log).", 500)
+
     def guarded(mode: str, from_browser_navigation: bool = False):
         """mode: 'web' (browser pages), 'api' (JSON), 'basic' (reader apps and downloads).
         from_browser_navigation: the POST may come from the browser itself, not a page of ours (the Android share
@@ -545,26 +572,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                 if user.read_only and request.method not in SAFE_METHODS:
                     return PlainTextResponse("This login (an app key) can only read", 403)
                 current_admin_link.set(admin_link_for(request, user))
-                try:
-                    return await fn(request, user)
-                except PathError:
-                    return PlainTextResponse("Bad path", 400)
-                except NotFound:
-                    return PlainTextResponse("Not found", 404)
-                except FileNotFoundError:               # the file vanished between the check and the read
-                    return PlainTextResponse("Not found", 404)
-                except Unavailable as e:                # the share is offline: not the caller's fault, and worth trying again
-                    log.warning("%s %s: the library storage is not available (%s)", request.method, request.url.path, e)
-                    return PlainTextResponse("The library storage is not available right now.", 503,
-                                             headers={"Retry-After": "30"})
-                except OSError as e:                    # permission denied, disk full, a socket error inside the handler, ...
-                    offline = isinstance(e, (TimeoutError, ConnectionError)) or e.errno in _OFFLINE_ERRNOS \
-                        or getattr(e, "winerror", None) in _OFFLINE_WINERRORS
-                    log.warning("%s %s failed: %r", request.method, request.url.path, e)
-                    if offline:
-                        return PlainTextResponse("The library storage is not available right now.", 503,
-                                                 headers={"Retry-After": "30"})
-                    return PlainTextResponse("The server could not do that (the reason is in its log).", 500)
+                return await answer(request, fn(request, user))
             return wrapper
         return decorate
 
@@ -1892,6 +1900,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         Route("/settings", settings, methods=["GET", "POST"]),
         *library_routes(cfg=cfg, lib=lib, urls=urls, meta=meta, state=state, guarded=guarded, ctx_for=ctx_for, may_edit_notes=may_edit_notes,
                         note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn),
+        *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], answer=answer,
+                     make_thumb_in_turn=make_thumb_in_turn),
         Route("/shell", shell),
         Route("/relay/{root}/{path:path}", relay_stream),
         Route("/relay-piece/{token}", relay_piece),

@@ -391,6 +391,19 @@ class Library:
         files.sort(key=lambda x: natural_key(x.name))
         return dirs + files
 
+    def adult_marks(self, root_name: str, parts, entries: list) -> tuple:
+        """(is this folder adult, the names of its subfolders that are), for a folder just listed. A folder is adult when it or any folder
+        above it (up to the library itself) carries the adult marker; everything inside an adult folder is adult. A marker that cannot be
+        looked for counts as there (see _marks)."""
+        path = longpath(self.cfg.roots[root_name].path)
+        adult = self._marks(path).adult
+        for seg in parts:
+            path = os.path.join(path, seg)
+            adult = adult or self._marks(path).adult
+        dirs = [e for e in entries if e.is_dir]
+        flags = [adult] * len(dirs) if adult else [m.adult for m in self._marks_many([e.src for e in dirs])]
+        return adult, {e.name for e, flag in zip(dirs, flags) if flag}
+
     def with_stats(self, entries: list) -> list:
         """The same entries with their size and date read (in parallel when there are many). Entries that have them
         already pass through untouched; one that cannot be read any more (it vanished) is left out, as list_dir would."""

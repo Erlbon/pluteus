@@ -1,0 +1,117 @@
+"""The /link/v1 API: what another pluteus server may ask this one (docs/ROADMAP.md, item 7; review cards 85 and 87).
+
+A server user (config.ServerUser) opens it with its link key, sent as `Authorization: Bearer plk_...`. The key opens nothing else, and no
+other login opens this. It answers for this server's own libraries only, read only, and only as far as the server user's rights go: its
+libraries, the adult marker, and video (off unless switched on for that server user). `.private` and `.hidden` work as for any user.
+
+  GET /link/v1                              the API version, what is supported, and the libraries this key may open
+  GET /link/v1/browse/{library}[/{path}]    one page of a folder as JSON: ?page, ?per_page, ?sort=name|type|size|date, ?dir=desc
+  GET /link/v1/dl/{library}/{path}          the file itself (Range works)
+  GET /link/v1/cbz/{library}/{path}?page=N  one page of a comic, counted from 0
+  GET /link/v1/thumb/{library}/{path}?w=    a book's cover as a small JPEG (only when this server has thumbnails on)
+
+A listing says, for every entry, `name`, `display`, `dir`, `size`, `mtime` and `adult` (the folder or one above it has the adult marker); a
+file also has its `kind`, an EPUB its `meta` (title, authors, series ...) and a comic its page count `pages`. Adding a field does not change
+the version; changing or removing one does, and /link/v2 then runs beside this.
+"""
+from __future__ import annotations
+
+import functools
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from . import __version__, kinds, opds
+from .fs import SORTS, NotFound, sort_entries
+from .libraryroutes import _page_number, _parts, file_handlers
+
+API_VERSION = 1
+MAX_PER_PAGE = 200
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _key(request: Request) -> str:
+    kind, _, value = request.headers.get("authorization", "").partition(" ")
+    return value.strip() if kind.lower() == "bearer" else ""
+
+
+def _entry(e, folder_adult: bool, adult_dirs: set, metas: dict, comics: dict) -> dict:
+    out = {"name": e.name, "display": e.display, "dir": e.is_dir, "size": e.size, "mtime": e.mtime,
+           "adult": folder_adult or e.name in adult_dirs}
+    if not e.is_dir:
+        out["kind"] = kinds.kind_of(e.name)
+        if metas.get(e.path):
+            out["meta"] = metas[e.path]
+        if e.path in comics:
+            out["pages"] = len(comics[e.path])
+    return out
+
+
+def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_turn) -> list:
+    """server_users: a function giving the server users as the config file has them now (it is read again when the file changes).
+    answer: app.py's way of turning what the library raises into a status."""
+
+    def served(fn):
+        @functools.wraps(fn)
+        async def wrapper(request: Request):
+            key = _key(request)
+            name = await run_in_threadpool(state.link_key_user, key) if key else None      # also notes the time for "last seen"
+            server = server_users().get(name) if name else None
+            if server is None:                                  # no key, an unknown or revoked one, or any other kind of login: all the same
+                return JSONResponse({"error": "a link key is needed"}, 401, headers={"WWW-Authenticate": "Bearer"})
+            return await answer(request, fn(request, server))
+        return wrapper
+
+    async def about(request: Request, server):
+        def libraries() -> list:
+            return [{"name": r.name, "adult": lib.adult_marks(r.name, (), [])[0]} for r in lib.roots_for(server.as_user())]
+        supports = ["browse", "download", "comic-pages"] + (["thumbnails"] if cfg.thumbnails else [])
+        return JSONResponse({"api": API_VERSION, "pluteus": __version__, "supports": supports, "adult": server.adult, "video": server.video,
+                             "libraries": await run_in_threadpool(libraries)}, headers=NO_STORE)
+
+    async def browse(request: Request, server):
+        user = server.as_user()
+        root = request.path_params["root"]
+        parts = _parts(request.path_params.get("path", ""))
+        sort = request.query_params.get("sort", "name")
+        sort = sort if sort in SORTS else "name"
+        desc = request.query_params.get("dir") == "desc"
+        try:
+            per_page = min(max(1, int(request.query_params.get("per_page", cfg.page_size))), MAX_PER_PAGE)
+        except ValueError:
+            per_page = cfg.page_size
+        entries = await run_in_threadpool(lib.list_dir, user, root, parts, cfg.show_all_files, sort in ("size", "date"))
+        entries = opds.linkable(entries)
+        if not server.video:
+            entries = [e for e in entries if e.is_dir or kinds.kind_of(e.name) != "video"]
+        if sort != "name" or desc:
+            entries = sort_entries(entries, sort, desc)
+        shown, page, pages = opds.paginate(entries, _page_number(request), per_page)
+        shown = await run_in_threadpool(lib.with_stats, shown)
+        metas = await run_in_threadpool(meta.lookup_many, shown)
+        comics = await run_in_threadpool(meta.lookup_pages, shown)
+        adult, adult_dirs = await run_in_threadpool(lib.adult_marks, root, parts, shown)
+        return JSONResponse({"library": root, "path": list(parts), "adult": adult, "page": page, "pages": pages, "total": len(entries),
+                             "entries": [_entry(e, adult, adult_dirs, metas, comics) for e in shown]}, headers=NO_STORE)
+
+    cbz_page, thumb, download = file_handlers(cfg=cfg, lib=lib, meta=meta, make_thumb_in_turn=make_thumb_in_turn)
+
+    def a_file(handler):
+        """A file answer for a server user: the same one the site gives, except that a video it may not have is not there at all."""
+        async def run(request: Request, server):
+            parts = _parts(request.path_params["path"])
+            if parts and not server.video and kinds.kind_of(parts[-1]) == "video":
+                raise NotFound("video is not shared on this link")
+            return await handler(request, server.as_user())
+        return run
+
+    return [
+        Route("/link/v1", served(about)),
+        Route("/link/v1/browse/{root}", served(browse)),
+        Route("/link/v1/browse/{root}/{path:path}", served(browse)),
+        Route("/link/v1/dl/{root}/{path:path}", served(a_file(download))),
+        Route("/link/v1/cbz/{root}/{path:path}", served(a_file(cbz_page))),
+        Route("/link/v1/thumb/{root}/{path:path}", served(a_file(thumb))),
+    ]

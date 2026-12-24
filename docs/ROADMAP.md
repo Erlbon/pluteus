@@ -254,7 +254,7 @@ Still open: a TV mode that has been tried on a real TV browser (the keys are che
 ## 7. Linked libraries (shared servers)
 
 **Owner, 2026-11-23:** one pluteus installation can show another pluteus installation's library, so users can daisy-chain their libraries
-to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Steps 1 and 2 are built (2026-12-24); nothing can be linked yet. The design was decided on 2026-11-23
+to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Steps 1 to 3 are built (2026-12-24); nothing can be linked yet (no key can be made until step 3b). The design was decided on 2026-11-23
 (critical review 85-96, card 97, decision page 98-107); two questions remain open at the end of the decisions.
 
 **Where it came from:** an old Android phone as a portable pluteus server (Termux + Tailscale). It carries a small library of its own, and it passes the home server's full library on to devices that cannot run Tailscale (e-readers, TVs, a guest's
@@ -310,7 +310,8 @@ delegation (card 85) only the folder, download and viewer routes move out of `ap
 - **99B 18+ on both sides:** the sharing side marks adult folders in what it sends; the receiving side shows them only to its own
   users with the adult right, whatever the server user may see.
 - **100A Invite:** the sharing server makes a one-time invite for a short time; it is pasted on the receiving server, and the two
-  servers swap the key themselves. Nobody sees or copies the key.
+  servers swap the key themselves. Nobody sees or copies the key. **114C (owner, 2026-12-24): both halves of the invite are one step of
+  their own, 3b, between the API (3) and the linked folder (4)**, so the two halves are designed and tested together.
 - **101A Import brings the password hash:** an imported user has the same password as on the other server from the start (both use
   scrypt). A password changed later on one server is not changed on the other (no sync).
 - **102B Libraries matched by name:** a library with the same name carries the right across, "every library" stays every library, and a
@@ -406,7 +407,8 @@ decides whether a short-lived cache is needed.
 | 0 | Decision page (done 2026-11-23, questions 98-107) | small |
 | 1 | Move the folder, download and viewer routes out of `app.py` (card 86). Built 2026-12-24: `pluteus/libraryroutes.py`. The "local or linked" switch comes with step 4, when there is a linked server to switch to | large |
 | 2 | Server users with hashed, read-only keys and a Revoke row on the admin page (cards 94, 95, 98A). Built 2026-12-24: `[[server_users]]` (a name only, kept apart from `users`), the `linkkeys` table in `state.sqlite3` (SHA-256 and the first 8 characters, one key per server user), a "Server users" box on the admin Users tab with last seen and Revoke. Server users are written into the file by hand until the invite (card 100A) makes them; nothing makes a key yet, and nothing calls `link_key_user` (which sets "last seen") until step 3. A server user's rights (libraries, adult) come with step 3, where the API first reads them | medium |
-| 3 | The versioned `/link/v1` API on the sharing side (cards 85, 87) | large |
+| 3 | The versioned `/link/v1` API on the sharing side (cards 85, 87). Built 2026-12-24: `pluteus/linkapi.py`, opened only by a server user's link key (`Authorization: Bearer`), read only, local libraries only. Answers: the version and what is supported (`/link/v1`), a folder page as JSON with EPUB metadata, comic page counts and adult marks (`browse`), the file (`dl`), a comic page (`cbz`) and a thumbnail (`thumb`), the last three being the site's own answers (`libraryroutes.file_handlers`). A server user's rights are in `[[server_users]]`: `roots`, `adult`, `video` (off by default, card 108B); never upload, admin or notes. Adult folders are left out without the right and marked `adult` with it; video is left out of listings and refused by address. Nothing makes a key yet, so on a real server the API cannot be used until 3b | large |
+| 3b | The invite (card 100A), both halves, decided 2026-12-24 (question 114C): on the sharing side "Make an invite" on a server user's row on the admin page and one address that swaps the one-time code for the key; on the receiving side "Paste an invite" and keeping the key sealed in the vault. Built and tested together with two servers in one test process (card 88). Needs an outgoing HTTP client and a list of linked servers on the receiving side, which step 4 also uses | medium |
 | 4 | A linked server as a separate folder on the receiving side: browse, open, download, the readers, "not reachable" (cards 85, 89, 92) | large |
 | 5 | Trusted link for your own servers: the reader's name passed through, progress on the owning server (cards 90, 97) | large |
 | 6 | Import users from the other server over a trusted link (card 97) | medium |

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DEFAULT_EXCLUDES = ("$recycle.bin", "system volume information", "@eadir", "lost+found",
                     "thumbs.db", "desktop.ini")
@@ -53,6 +53,19 @@ class User:
 
     def may_use(self, root_name: str) -> bool:
         return ALL_ROOTS in self.roots or root_name in self.roots
+
+
+@dataclass(frozen=True)
+class ServerUser:
+    """Another pluteus server that may read this one through /link/v1 (linkapi.py). It has a key and nothing else: no password, no upload folder,
+    no notes and no admin page, and only the libraries named here."""
+    name: str
+    roots: tuple = ()      # the libraries it may open; ("*",) = every library; empty = none
+    adult: bool = False    # may be sent folders carrying the adult marker file (they are marked as adult in what is sent)
+    video: bool = False    # may be sent video files: off unless switched on, a film does not suit a link
+
+    def as_user(self) -> User:
+        return User(self.name, "", self.roots, self.adult, upload=False, admin=False, read_only=True, notes=False)
 
 
 @dataclass(frozen=True)
@@ -115,7 +128,7 @@ class Config:
     relay_key: str = ""            # the key that encrypts stored logins and headers for protected streams; "" = pluteus makes one in the data folder (relay.key)
     cast: bool = False             # play files on TVs and Chromecasts on the network (cast.py, castdevices.py); the devices are listed in [[cast_devices]]
     cast_devices: tuple = ()       # the CastDevice entries of [[cast_devices]]
-    server_users: tuple = ()       # names from [[server_users]]: other pluteus servers that may read this one. Kept apart from `users` so none of them can ever sign in
+    server_users: dict = field(default_factory=dict)   # name -> ServerUser, from [[server_users]]: other pluteus servers that may read this one. Kept apart from `users` so none of them can ever sign in
     cast_media_base: str = ""      # how a device reaches this server, e.g. http://192.168.1.10:8100; "" = the address the user opened the page with
     update_check: bool = False     # the admin page asks GitHub once a day for a newer version and security advisories (opt-in)
     update_repo: str = "Erlbon/pluteus"   # owner/name of the repository to ask
@@ -135,7 +148,7 @@ _GLOBAL_KEYS = {"exclude", "extensions", "display_strip", "adult_marker", "priva
 MAX_ARTIST_LEVEL = 5
 _ROOT_KEYS = {"name", "path", "notes", "subsonic", "artist_level"}
 _USER_KEYS = {"name", "password_hash", "roots", "adult", "upload", "admin", "notes"}
-_SERVER_USER_KEYS = {"name"}
+_SERVER_USER_KEYS = {"name", "roots", "adult", "video"}      # never upload, admin or notes: a server user cannot have them
 _CAST_DEVICE_KEYS = {"name", "address", "kind", "users"}
 CAST_KINDS = ("cast",)
 _CAST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}")
@@ -157,6 +170,17 @@ def _flag(table: dict, key: str, default: bool, where: str = "") -> bool:
     if not isinstance(value, bool):
         raise ConfigError("%s%s must be true or false (without quotes), got %r" % (where + ": " if where else "", key, value))
     return value
+
+
+def _allowed_roots(table: dict, roots: dict, where: str) -> tuple:
+    """The libraries a user or a server user may open, checked against the libraries that exist."""
+    allowed = tuple(table.get("roots", ()))
+    if ALL_ROOTS in allowed and len(allowed) > 1:
+        raise ConfigError("%s: \"*\" (every root) cannot be combined with root names" % where)
+    for name in allowed:
+        if name != ALL_ROOTS and name not in roots:
+            raise ConfigError("%s refers to unknown root %r" % (where, name))
+    return allowed
 
 
 def upload_name_ok(name: str) -> bool:
@@ -266,19 +290,14 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
             raise ConfigError("duplicate user %r" % name)
         if not str(u.get("password_hash", "")).startswith("scrypt$"):
             raise ConfigError("user %r needs a password_hash (run: python -m pluteus hash-password)" % name)
-        allowed = tuple(u.get("roots", ()))
-        if ALL_ROOTS in allowed and len(allowed) > 1:
-            raise ConfigError("user %r: \"*\" (every root) cannot be combined with root names" % name)
-        for ar in allowed:
-            if ar != ALL_ROOTS and ar not in roots:
-                raise ConfigError("user %r refers to unknown root %r" % (name, ar))
         where = "user %r" % name
+        allowed = _allowed_roots(u, roots, where)
         users[name] = User(name, u["password_hash"], allowed, _flag(u, "adult", False, where), _flag(u, "upload", True, where),
                            _flag(u, "admin", False, where), False, _flag(u, "notes", False, where))
     if not users:
         raise ConfigError("no [[users]] defined")
 
-    server_users = []
+    server_users = {}
     for s in data.get("server_users", []):
         _check_keys(s, _SERVER_USER_KEYS, "[[server_users]] %r" % s.get("name", "?"))
         name = s.get("name", "")
@@ -286,7 +305,8 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
             raise ConfigError("server user name %r must use only letters, digits, - and _" % name)
         if name in users or name in server_users:
             raise ConfigError("server user %r has the same name as another user" % name)
-        server_users.append(name)
+        where = "server user %r" % name
+        server_users[name] = ServerUser(name, _allowed_roots(s, roots, where), _flag(s, "adult", False, where), _flag(s, "video", False, where))
 
     cast_devices = []
     for s in data.get("cast_devices", []):
@@ -355,7 +375,7 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
     if secure not in ("auto", "always", "never"):
         raise ConfigError('cookie_secure must be "auto", "always" or "never" (or true/false)')
     return Config(
-        roots=roots, users=users, server_users=tuple(server_users),
+        roots=roots, users=users, server_users=server_users,
         data_dir=str(opts.get("data_dir", "")), themes_dir=str(opts.get("themes_dir", "")), theme=theme,
         session_days=session_days, cookie_secure=secure, trust_proxy=_flag(server, "trust_proxy", False),
         allowed_hosts=tuple(str(h).strip().lower() for h in server.get("allowed_hosts", ()) if str(h).strip()),
