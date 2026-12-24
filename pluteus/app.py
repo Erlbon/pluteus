@@ -277,12 +277,18 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     statuspage.install_recent_log()                  # the status page shows the last lines of the log
     meta = MetaService(MetaCache(cfg.cache_dir or cfg.data_dir), enabled=cfg.metadata)
     state = StateDB(cfg.data_dir)
+    state.purge_link_keys(set(cfg.server_users))        # a server user taken out of the file while the server was stopped
     auth = Authenticator(cfg.users, cfg.auth_cache_seconds, appkeys=state.get_appkey)
     sessions = SessionManager(state, cfg.session_days)
     limiter = FailureLimiter()
     login_gate = LoginGate()
     themes = Themes(cfg.themes_dir)
-    reloader = UsersReloader(config_path, auth, reload_interval, on_config=lambda c: lib.set_roots(c.roots, c.subsonic_uploads),
+
+    def config_reloaded(new_cfg: Config) -> None:
+        lib.set_roots(new_cfg.roots, new_cfg.subsonic_uploads)
+        state.purge_link_keys(set(new_cfg.server_users))        # a removed server user's key stops working with the reload
+
+    reloader = UsersReloader(config_path, auth, reload_interval, on_config=config_reloaded,
                               on_removed=state.purge_user) if config_path else None
     urls = Urls(cfg.base_path)
     thumb_cache = thumbs.ThumbCache(cfg.cache_dir or cfg.data_dir)

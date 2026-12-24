@@ -22,7 +22,7 @@ FLASH = {
     "signedout": "Signed out everywhere (sessions and known devices removed).",
     "libadded": "Library added. It is available now.", "libremoved": "Library removed. Nothing on disk was touched.",
     "libsubsonic": "Saved. Only the ticked folders are available to Subsonic from now on (the apps' lists refresh within two minutes).",
-    "added": "User added.", "password": "Password changed.", "access": "Access saved.", "removed": "User removed.", "keyrevoked": "App key revoked.", "debugon": "Debug logging is on for 15 minutes.",
+    "added": "User added.", "password": "Password changed.", "access": "Access saved.", "removed": "User removed.", "keyrevoked": "App key revoked.", "serverkeyrevoked": "Server key revoked. It no longer works.", "debugon": "Debug logging is on for 15 minutes.",
     "debugoff": "Debug logging is off.", "debugcleared": "The debug lines are cleared.", "stopped": "That stream is stopped.",
 }
 
@@ -484,9 +484,29 @@ def _new_key_box(new_key: tuple, address: str) -> str:
                 % (escape(secret), escape(name), escape(address), escape(address), escape(secret), escape(address), escape(address), escape(secret)))
 
 
+def _server_users_box(names: list, link_keys: dict) -> str:
+    """One row per server user: the first characters of its key, when it was last used, and Revoke. A key is shown only that way, never in full."""
+    rows = []
+    for name in names:
+        if name in link_keys:
+            prefix, made, seen = link_keys[name]
+            key = "<code>%s&hellip;</code> <span class='pl-muted'>made %s</span>" % (escape(prefix), escape(ago(made)))
+            rows.append([USER_ICON + escape(name), key, escape(ago(seen)) if seen else "never",
+                         _post("/users/server/revoke", {"name": name}, "Revoke",
+                               "Revoke the key of %s? That server can no longer read from this one." % name, True)])
+        else:
+            rows.append([USER_ICON + escape(name), "<span class='pl-muted'>no key yet</span>", "never", ""])
+    table = _table(["Server user", "Key", "Last seen", ""], rows, "No server users.", labels=True)
+    note = ("<p class='pl-muted'>A server user is another Pluteus server that reads folders from this one. It has no password and cannot sign "
+            "in to the site or to this page: it has only a read-only key. Only a fingerprint of a key is kept here, so a key cannot be shown "
+            "again; to cut a server off, revoke its key. Server users are listed in <code>config.toml</code> as <code>[[server_users]]</code> "
+            "with a <code>name</code>. Keys are made when a server links in, which is not built yet.</p>")
+    return _box("Server users", table + note)
+
+
 def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = "", error: str = "",
                can_edit: bool = True, keys: dict | None = None, new_key: tuple | None = None,
-               address: str = "") -> str:
+               address: str = "", server_users: list | None = None, link_keys: dict | None = None) -> str:
     if not can_edit:
         return page(ctx, "Users", "users", "<p>This server was started without a configuration file, so users cannot be "
                     "changed here.</p>", flash, error)
@@ -519,4 +539,5 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
     note = ("<p class='pl-muted'>Changes reach the running server within a few seconds. Settings other than users live in "
             "<code>config.toml</code> and need a restart.</p>")
     shown = _new_key_box(new_key, address) if new_key else ""
-    return page(ctx, "Users", "users", shown + _box("Users", table + note) + _box("Add a user", add), flash, error)
+    return page(ctx, "Users", "users", shown + _box("Users", table + note) + _box("Add a user", add)
+                + _server_users_box(server_users or [], link_keys or {}), flash, error)

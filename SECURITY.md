@@ -16,6 +16,10 @@ radio relay. The key is never shown again after it is made and never written to 
 wrong-password lock and never lifts one: a lock on a name stops strangers guessing its password, not the owner's own apps. Keep `data_dir`
 protected like a password file.
 
+**A server user's key** (linked libraries, in progress) is different: only its SHA-256 and its first eight characters are stored, so `state.sqlite3`
+and its copies hold nothing that can be used as a key. A server user (`[[server_users]]`) is not a user: it has no password, never appears in
+`users`, and its key is not accepted as a login on the site, WebDAV, the admin page or in a `/k/` address.
+
 **The shared anonymous login** (`anonymous_user`) is one user for everyone without a login: reading positions, shelves and bookmarks made
 through it are shared by all who use it. Its settings cannot be changed through the site.
 

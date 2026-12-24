@@ -254,7 +254,7 @@ Still open: a TV mode that has been tried on a real TV browser (the keys are che
 ## 7. Linked libraries (shared servers)
 
 **Owner, 2026-11-23:** one pluteus installation can show another pluteus installation's library, so users can daisy-chain their libraries
-to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Step 1 is built (2026-12-24); nothing can be linked yet. The design was decided on 2026-11-23
+to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Steps 1 and 2 are built (2026-12-24); nothing can be linked yet. The design was decided on 2026-11-23
 (critical review 85-96, card 97, decision page 98-107); two questions remain open at the end of the decisions.
 
 **Where it came from:** an old Android phone as a portable pluteus server (Termux + Tailscale). It carries a small library of its own, and it passes the home server's full library on to devices that cannot run Tailscale (e-readers, TVs, a guest's
@@ -405,7 +405,7 @@ decides whether a short-lived cache is needed.
 |---|---|---|
 | 0 | Decision page (done 2026-11-23, questions 98-107) | small |
 | 1 | Move the folder, download and viewer routes out of `app.py` (card 86). Built 2026-12-24: `pluteus/libraryroutes.py`. The "local or linked" switch comes with step 4, when there is a linked server to switch to | large |
-| 2 | Server users with hashed, read-only keys and a Revoke row on the admin page (cards 94, 95) | medium |
+| 2 | Server users with hashed, read-only keys and a Revoke row on the admin page (cards 94, 95, 98A). Built 2026-12-24: `[[server_users]]` (a name only, kept apart from `users`), the `linkkeys` table in `state.sqlite3` (SHA-256 and the first 8 characters, one key per server user), a "Server users" box on the admin Users tab with last seen and Revoke. Server users are written into the file by hand until the invite (card 100A) makes them; nothing makes a key yet, and nothing calls `link_key_user` (which sets "last seen") until step 3. A server user's rights (libraries, adult) come with step 3, where the API first reads them | medium |
 | 3 | The versioned `/link/v1` API on the sharing side (cards 85, 87) | large |
 | 4 | A linked server as a separate folder on the receiving side: browse, open, download, the readers, "not reachable" (cards 85, 89, 92) | large |
 | 5 | Trusted link for your own servers: the reader's name passed through, progress on the owning server (cards 90, 97) | large |

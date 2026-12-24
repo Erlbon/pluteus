@@ -6,9 +6,11 @@ backup API (safe while the server runs). With no data_dir the state lives in mem
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -35,6 +37,8 @@ CREATE TABLE IF NOT EXISTS devices (
     token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, pwfp TEXT NOT NULL,
     first_seen REAL NOT NULL, last_seen REAL NOT NULL, last_ip TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS appkeys (username TEXT PRIMARY KEY, secret TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS linkkeys (
+    username TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created REAL NOT NULL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS streams (username TEXT NOT NULL, name TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL,
     PRIMARY KEY (username, name));
 CREATE TABLE IF NOT EXISTS shelves (
@@ -295,6 +299,42 @@ class StateDB:
     def appkey_users(self) -> dict:
         """{user name: when the key was made}."""
         return {r[0]: r[1] for r in self._all("SELECT username, created FROM appkeys")}
+
+    # ---- link keys: the one read-only key of a server user (config.server_users), for another pluteus server -----------------
+    # Only the SHA-256 of the key is stored (a long random key needs no slow hash), so nothing on disk can be used as a key. The
+    # first characters are kept in the clear so the admin page can tell keys apart.
+    LINK_KEY_SHOWN = 8
+    LINK_SEEN_EVERY = 60          # "last seen" is written at most this often per key, so a busy link is not a write per request
+
+    def make_link_key(self, username: str, now=None) -> str:
+        """A new key for a server user; an earlier one stops working. The key is returned and kept nowhere."""
+        key = "plk_" + secrets.token_urlsafe(32)
+        self._write("INSERT OR REPLACE INTO linkkeys VALUES (?,?,?,?,NULL)",
+                    (username, hashlib.sha256(key.encode("utf-8")).hexdigest(), key[:self.LINK_KEY_SHOWN], time.time() if now is None else now))
+        return key
+
+    def link_key_user(self, key: str, now=None):
+        """The server user this key belongs to, or None. Notes the time of use for "last seen"."""
+        row = self._one("SELECT username, last_seen FROM linkkeys WHERE key_hash=?", (hashlib.sha256(key.encode("utf-8")).hexdigest(),))
+        if row is None:
+            return None
+        now = time.time() if now is None else now
+        if row[1] is None or now - row[1] >= self.LINK_SEEN_EVERY:
+            self._write("UPDATE linkkeys SET last_seen=? WHERE username=?", (now, row[0]))
+        return row[0]
+
+    def link_keys(self) -> dict:
+        """{server user name: (first characters of its key, when it was made, when it was last used or None)}."""
+        return {r[0]: (r[1], r[2], r[3]) for r in self._all("SELECT username, prefix, created, last_seen FROM linkkeys")}
+
+    def revoke_link_key(self, username: str) -> int:
+        return self._write("DELETE FROM linkkeys WHERE username=?", (username,))
+
+    def purge_link_keys(self, existing) -> None:
+        """Delete the keys of server users that are no longer in the configuration."""
+        for name in self.link_keys():
+            if name not in existing:
+                self.revoke_link_key(name)
 
     # ---- shelves: each user's "favourite" and "next" (read next) lists of files and folders ------------------------------------
     SHELVES = ("favourite", "next")
