@@ -1,14 +1,20 @@
-Pluteus - a light book and comic server (https://github.com/Erlbon/pluteus), MIT licence.
+Pluteus - a small server for your books, comics, music and video. MIT licence.
+https://github.com/Erlbon/pluteus
 
-Quick share (no setup): serve a folder on this network and show a QR code for the phone
-    ./pluteus share ~/Books
-    ./pluteus share ~/Books --private          only people who scan the code get in
-    ./pluteus share ~/Books --upload           guests may upload (implies --private)
+Start the server:
+    ./pluteus
+The first time it asks for a name, a password and a folder. Then it opens the admin page in your browser.
+Other devices on your network can open the login page at once, so use a long password.
 
-A permanent server with accounts: write a config file (see config.example.toml), then
-    ./pluteus user add NAME --config config.toml --all-roots     (asks for a password)
-    ./pluteus serve --config config.toml
-and see pluteus.service for starting it at boot.
+WARNING: Do not open Pluteus to the internet without HTTPS. Read this first:
+https://github.com/Erlbon/pluteus/blob/main/docs/internet.md
 
-RAR and 7z comics (CBR, CB7) need the tool bsdtar:  sudo apt install libarchive-tools   (Debian, Ubuntu)
-This program is not code-signed. Docker is the recommended way to run a permanent server.
+Share one folder on this network, with a QR code for a phone. Ctrl+C stops it:
+    ./pluteus share ~/Books --private          only people with the code or the link
+    ./pluteus share ~/Books --upload           they can also upload files (this includes --private)
+    ./pluteus share ~/Books                    WARNING: everyone on this network can read the folder
+
+Start the server at boot: see pluteus.service, and
+https://github.com/Erlbon/pluteus/blob/main/docs/running.md
+
+CBR and CB7 comics need the tool bsdtar. On Debian and Ubuntu:  sudo apt install libarchive-tools

@@ -1,6 +1,6 @@
 # Example. In config.toml set host = "0.0.0.0", data_dir = "/data" and use the container paths below.
 #
-# Tested on Docker Desktop (Windows): builds, starts healthy, serves, keeps state across restarts (see README).
+# Tested on Docker Desktop (Windows): builds, starts healthy, serves, keeps state across restarts (see docs/DEVELOPING.md).
 # Not tested yet: the Dockerfile as changed on 2026-11-12 (base image pinned by digest, packages from requirements.lock
 # with their hashes checked, pluteus copied instead of installed). The Docker workflow's smoke test covers it on GitHub.
 #
@@ -10,12 +10,12 @@
 # read-only is fine if you only edit the file on the host.
 #
 # On Windows, bind-mounting a Windows drive into Docker Desktop goes through the WSL2 file-sharing layer. Measured, it is
-# fast enough (see README); if a folder opens slowly, compare with running pluteus natively. A named volume for /data
+# fast enough (see "Speed" in docs/DEVELOPING.md); if a folder opens slowly, compare with running pluteus natively. A named volume for /data
 # (below) is the safe default.
 services:
   pluteus:
     build: .
-    # How the port is reached (pick one; see docs/running.md):
+    # How the port is reached (pick one; see docs/internet.md):
     #  - directly on the LAN:                          "8080:8080"
     #  - behind a Caddy that reaches the host
     #    (host.docker.internal:8100):                  "8100:8080"
