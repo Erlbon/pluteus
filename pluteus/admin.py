@@ -53,8 +53,8 @@ class AdminModel:
     def users(self) -> list:
         return list(self.config().users.values())
 
-    def server_users(self) -> list:
-        return list(self.config().server_users)
+    def server_users(self) -> dict:
+        return dict(self.config().server_users)
 
     def root_names(self) -> list:
         return list(self.config().roots)
@@ -106,6 +106,16 @@ class AdminModel:
             if len(self.config().users) <= 1:
                 raise EditError("the last user cannot be removed (nobody could log in afterwards)")
             return useredit.remove_user(self.path, name)
+
+    # ---- server users: other pluteus servers that read from this one (rights of an existing one are edited in the file) ----------
+    def add_server_user(self, name: str, roots=(), adult: bool = False, video: bool = False) -> Config:
+        name = name.strip()
+        if not name:
+            raise EditError("the server user needs a name")
+        return useredit.add_server_user(self.path, name, tuple(roots), adult, video)
+
+    def remove_server_user(self, name: str) -> Config:
+        return useredit.remove_server_user(self.path, name)
 
     # ---- the file as text -----------------------------------------------------------------------------------------
     def read_text(self) -> str:

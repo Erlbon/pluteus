@@ -39,6 +39,7 @@ MAIN_PUBLIC = {
     ("GET", "/join/{token}"): "the invitation link: the token in the address is the credential",
     ("GET", "/cast/{token}/{name:path}"): "a TV fetching a file: the signed token in the address is the credential",
     ("OPTIONS", "/cast/{token}/{name:path}"): "the TV's preflight for the same address",
+    ("POST", "/link/v1/accept"): "another server swapping an invite for its key: the one-time code in the body is the credential",
 }
 # Their own protocol and their own login (never the browser's cookie), so neither the 401-or-login-page rule nor the Origin
 # rule describes them. Each is checked below to refuse a request that carries no credentials of its own kind.

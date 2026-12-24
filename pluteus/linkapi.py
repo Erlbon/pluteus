@@ -9,6 +9,7 @@ libraries, the adult marker, and video (off unless switched on for that server u
   GET /link/v1/dl/{library}/{path}          the file itself (Range works)
   GET /link/v1/cbz/{library}/{path}?page=N  one page of a comic, counted from 0
   GET /link/v1/thumb/{library}/{path}?w=    a book's cover as a small JPEG (only when this server has thumbnails on)
+  POST /link/v1/accept                      {"code": ...} -> {"key": ...}: the one door that needs no key (see accept below)
 
 A listing says, for every entry, `name`, `display`, `dir`, `size`, `mtime` and `adult` (the folder or one above it has the adult marker); a
 file also has its `kind`, an EPUB its `meta` (title, authors, series ...) and a comic its page count `pages`. Adding a field does not change
@@ -17,6 +18,8 @@ the version; changing or removing one does, and /link/v2 then runs beside this.
 from __future__ import annotations
 
 import functools
+import json
+import logging
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -24,12 +27,15 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import __version__, kinds, opds
+from .bodies import read_limited
 from .fs import SORTS, NotFound, sort_entries
 from .libraryroutes import _page_number, _parts, file_handlers
 
+log = logging.getLogger("pluteus.linkapi")
 API_VERSION = 1
 MAX_PER_PAGE = 200
 NO_STORE = {"Cache-Control": "no-store"}
+ACCEPT_BODY_LIMIT = 1024
 
 
 def _key(request: Request) -> str:
@@ -49,9 +55,33 @@ def _entry(e, folder_adult: bool, adult_dirs: set, metas: dict, comics: dict) ->
     return out
 
 
-def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_turn) -> list:
+def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_turn, guesses, client_ip) -> list:
     """server_users: a function giving the server users as the config file has them now (it is read again when the file changes).
-    answer: app.py's way of turning what the library raises into a status."""
+    answer: app.py's way of turning what the library raises into a status.
+    guesses: a FailureLimiter that counts only wrong invite codes, per address; client_ip: the address to count them against."""
+
+    async def accept(request: Request):
+        """Swap an invite's code for the server user's link key. Nothing here needs a key, so it is guarded by the code itself: 192 random bits,
+        ten minutes, one use, kept only as a SHA-256 and compared in constant time (state.take_link_invite). Wrong, used and expired codes
+        all get the same answer; each is counted against the caller's address, and from five in five minutes that address is turned away.
+        The code travels in the body and is never written to the log. The new key replaces the server user's earlier one."""
+        ip = client_ip(request)
+        wait = guesses.wait_seconds("", ip)
+        if wait:
+            return JSONResponse({"error": "too many wrong invites from this address"}, 429, headers={"Retry-After": str(wait), **NO_STORE})
+        body = await read_limited(request, ACCEPT_BODY_LIMIT)
+        try:
+            code = json.loads(body or b"{}").get("code")
+        except (ValueError, AttributeError):
+            code = None
+        name = await run_in_threadpool(state.take_link_invite, code) if isinstance(code, str) and code else None
+        if name is None or name not in server_users():
+            guesses.failure_ip(ip)
+            log.warning("a link invite was refused (wrong, used or expired)")
+            return JSONResponse({"error": "this invite is not valid"}, 403, headers=NO_STORE)
+        key = await run_in_threadpool(state.make_link_key, name)
+        log.info("link invite used: server user %r has a new key", name[:40])
+        return JSONResponse({"key": key, "api": API_VERSION, "pluteus": __version__}, headers=NO_STORE)
 
     def served(fn):
         @functools.wraps(fn)
@@ -108,6 +138,7 @@ def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_tu
         return run
 
     return [
+        Route("/link/v1/accept", accept, methods=["POST"]),
         Route("/link/v1", served(about)),
         Route("/link/v1/browse/{root}", served(browse)),
         Route("/link/v1/browse/{root}/{path:path}", served(browse)),

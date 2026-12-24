@@ -13,6 +13,7 @@ from pathlib import Path
 import mistune
 
 from . import __version__
+from .state import StateDB
 from .web import Ctx, _size, layout, scheme_button
 
 NAV = (("status", "/", "Status", "status"), ("libraries", "/libraries", "Libraries", "libraries"), ("security", "/security", "Security", "security"),
@@ -22,7 +23,10 @@ FLASH = {
     "signedout": "Signed out everywhere (sessions and known devices removed).",
     "libadded": "Library added. It is available now.", "libremoved": "Library removed. Nothing on disk was touched.",
     "libsubsonic": "Saved. Only the ticked folders are available to Subsonic from now on (the apps' lists refresh within two minutes).",
-    "added": "User added.", "password": "Password changed.", "access": "Access saved.", "removed": "User removed.", "keyrevoked": "App key revoked.", "serverkeyrevoked": "Server key revoked. It no longer works.", "debugon": "Debug logging is on for 15 minutes.",
+    "added": "User added.", "password": "Password changed.", "access": "Access saved.", "removed": "User removed.", "keyrevoked": "App key revoked.", "serverkeyrevoked": "Server key revoked. It no longer works.",
+    "serveradded": "Server user added. It is in force now: make an invite for it.", "serverremoved": "Server user removed, with its key and invite.",
+    "linked": "Linked. The two servers swapped the key between themselves; it is kept sealed here and nobody sees it.",
+    "unlinked": "Removed here. To cut that server off at its own end, revoke the key there.", "debugon": "Debug logging is on for 15 minutes.",
     "debugoff": "Debug logging is off.", "debugcleared": "The debug lines are cleared.", "stopped": "That stream is stopped.",
 }
 
@@ -484,29 +488,72 @@ def _new_key_box(new_key: tuple, address: str) -> str:
                 % (escape(secret), escape(name), escape(address), escape(address), escape(secret), escape(address), escape(address), escape(secret)))
 
 
-def _server_users_box(names: list, link_keys: dict) -> str:
-    """One row per server user: the first characters of its key, when it was last used, and Revoke. A key is shown only that way, never in full."""
+def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> str:
+    """One row per server user: its folders and rights, the first characters of its key, when it was last used, Make an invite, Revoke and
+    Remove. A key is shown only that way, never in full. Below: the form that adds one."""
     rows = []
-    for name in names:
+    for name, s in server_users.items():
+        invite = _post("/users/server/invite", {"name": name}, "Make an invite")
+        remove = _post("/users/server/remove", {"name": name}, "Remove",
+                       "Remove the server user %s? Its entry in config.toml, its key and its invite are deleted. That server can no longer read from this one." % name, True)
+        folders = roots_cell(s.roots) + "".join(" <span class='pl-muted'>&middot; %s</span>" % word for word, on in (("adult", s.adult), ("video", s.video)) if on)
         if name in link_keys:
             prefix, made, seen = link_keys[name]
             key = "<code>%s&hellip;</code> <span class='pl-muted'>made %s</span>" % (escape(prefix), escape(ago(made)))
-            rows.append([USER_ICON + escape(name), key, escape(ago(seen)) if seen else "never",
-                         _post("/users/server/revoke", {"name": name}, "Revoke",
-                               "Revoke the key of %s? That server can no longer read from this one." % name, True)])
+            rows.append([USER_ICON + escape(name), folders, key, escape(ago(seen)) if seen else "never",
+                         invite + _post("/users/server/revoke", {"name": name}, "Revoke",
+                                        "Revoke the key of %s? That server can no longer read from this one." % name, True) + remove])
         else:
-            rows.append([USER_ICON + escape(name), "<span class='pl-muted'>no key yet</span>", "never", ""])
-    table = _table(["Server user", "Key", "Last seen", ""], rows, "No server users.", labels=True)
+            rows.append([USER_ICON + escape(name), folders, "<span class='pl-muted'>no key yet</span>", "never", invite + remove])
+    table = _table(["Server user", "Folders", "Key", "Last seen", ""], rows, "No server users.", labels=True)
+    add = ("<form class='pl-admin-form' method='post' action='/users/server/add'>"
+           "<label class='pl-field'><span>Name of the server user (letters, digits, - and _; not the name of a user)</span>"
+           "<input type='text' name='name' autocapitalize='off' required></label>%s"
+           "<label class='pl-check'><input type='checkbox' name='adult'> May be sent adult folders</label>"
+           "<label class='pl-check'><input type='checkbox' name='video'> May be sent video files</label>"
+           "<button class='pl-btn pl-btn-primary' type='submit'>Add server user</button></form>" % _roots_boxes(root_names, ()))
     note = ("<p class='pl-muted'>A server user is another Pluteus server that reads folders from this one. It has no password and cannot sign "
             "in to the site or to this page: it has only a read-only key. Only a fingerprint of a key is kept here, so a key cannot be shown "
-            "again; to cut a server off, revoke its key. Server users are listed in <code>config.toml</code> as <code>[[server_users]]</code> "
-            "with a <code>name</code>. Keys are made when a server links in, which is not built yet.</p>")
-    return _box("Server users", table + note)
+            "again; to cut a server off, revoke its key. Adding one writes a <code>[[server_users]]</code> entry into <code>config.toml</code> "
+            "and it is in force at once. To change the folders or rights of an existing server user, edit its entry in that file (or remove "
+            "it and add it again).</p><p class='pl-muted'><b>Make an invite</b> and paste it on the other server (Linked servers, below). "
+            "It works once and for %d minutes; the two servers then swap the key themselves, so nobody copies it. A key this server user "
+            "already has stops working when the new one is made.</p>" % (StateDB.LINK_INVITE_SECONDS // 60))
+    return _box("Server users", table + add + note)
+
+
+def _new_invite_box(name: str, invite: str) -> str:
+    return _box("Invite for %s" % name,
+                "<p>Paste this on the other server, under <b>Linked servers</b> on its Users page. It is shown only this once.</p>"
+                "<p><code class='pl-secret'>%s</code></p>"
+                "<p class='pl-muted'>It works once and for %d minutes. The address in it is the one this page was opened with: if the other "
+                "server reaches this one by another name (a public address, which must be https), change that part before pasting. "
+                "Anyone who gets the invite within that time can link as %s, so give it only to the other server's administrator.</p>"
+                % (escape(invite), StateDB.LINK_INVITE_SECONDS // 60, escape(name)))
+
+
+def _linked_servers_box(linked: dict) -> str:
+    """The servers this one is linked to: their address and when they were linked. The key that was swapped is never shown."""
+    rows = [[escape(name), "<code>%s</code>" % escape(address), escape(ago(made)),
+             _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key is deleted here." % name, True)]
+            for name, (address, made) in linked.items()]
+    table = _table(["Name", "Address", "Linked", ""], rows, "No linked servers.", labels=True)
+    paste = ("<form class='pl-admin-form' method='post' action='/users/linked'>"
+             "<label class='pl-field'><span>Invite (starts with pluteus-link:)</span><input type='text' name='invite' autocomplete='off' required></label>"
+             "<label class='pl-field'><span>Name here (the other server's host name if you leave it empty)</span>"
+             "<input type='text' name='name' autocapitalize='off'></label>"
+             "<button class='pl-btn pl-btn-primary' type='submit'>Paste an invite</button></form>")
+    note = ("<p class='pl-muted'>A linked server is another Pluteus server whose folders this one can show. The key it gave this server is kept "
+            "sealed (with the key in <code>relay.key</code> in the data folder, or <code>relay_key</code>: keep it with your backups) and is "
+            "never shown. Everyone who is allowed to see that server's folders from here will read as one guest of that server. "
+            "Showing its folders is not built yet.</p>")
+    return _box("Linked servers", table + paste + note)
 
 
 def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = "", error: str = "",
                can_edit: bool = True, keys: dict | None = None, new_key: tuple | None = None,
-               address: str = "", server_users: list | None = None, link_keys: dict | None = None) -> str:
+               address: str = "", server_users: dict | None = None, link_keys: dict | None = None,
+               invite: tuple | None = None, linked: dict | None = None) -> str:
     if not can_edit:
         return page(ctx, "Users", "users", "<p>This server was started without a configuration file, so users cannot be "
                     "changed here.</p>", flash, error)
@@ -538,6 +585,6 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
            % (_roots_boxes(root_names, ()), _flags(False, True, False)))
     note = ("<p class='pl-muted'>Changes reach the running server within a few seconds. Settings other than users live in "
             "<code>config.toml</code> and need a restart.</p>")
-    shown = _new_key_box(new_key, address) if new_key else ""
+    shown = (_new_key_box(new_key, address) if new_key else "") + (_new_invite_box(*invite) if invite else "")
     return page(ctx, "Users", "users", shown + _box("Users", table + note) + _box("Add a user", add)
-                + _server_users_box(server_users or [], link_keys or {}), flash, error)
+                + _server_users_box(server_users or {}, link_keys or {}, root_names) + _linked_servers_box(linked or {}), flash, error)
