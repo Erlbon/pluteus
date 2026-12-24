@@ -254,7 +254,7 @@ Still open: a TV mode that has been tried on a real TV browser (the keys are che
 ## 7. Linked libraries (shared servers)
 
 **Owner, 2026-11-23:** one pluteus installation can show another pluteus installation's library, so users can daisy-chain their libraries
-to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Not started. The design was decided on 2026-11-23
+to each other. It is meant for every platform (Windows, Linux, Docker, an Android phone). Step 1 is built (2026-12-24); nothing can be linked yet. The design was decided on 2026-11-23
 (critical review 85-96, card 97, decision page 98-107); two questions remain open at the end of the decisions.
 
 **Where it came from:** an old Android phone as a portable pluteus server (Termux + Tailscale). It carries a small library of its own, and it passes the home server's full library on to devices that cannot run Tailscale (e-readers, TVs, a guest's
@@ -404,7 +404,7 @@ decides whether a short-lived cache is needed.
 | Step | Contents | Size |
 |---|---|---|
 | 0 | Decision page (done 2026-11-23, questions 98-107) | small |
-| 1 | Move the folder, download and viewer routes out of `app.py`, with a "local or linked" switch (card 86) | large |
+| 1 | Move the folder, download and viewer routes out of `app.py` (card 86). Built 2026-12-24: `pluteus/libraryroutes.py`. The "local or linked" switch comes with step 4, when there is a linked server to switch to | large |
 | 2 | Server users with hashed, read-only keys and a Revoke row on the admin page (cards 94, 95) | medium |
 | 3 | The versioned `/link/v1` API on the sharing side (cards 85, 87) | large |
 | 4 | A linked server as a separate folder on the receiving side: browse, open, download, the readers, "not reachable" (cards 85, 89, 92) | large |

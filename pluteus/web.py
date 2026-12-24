@@ -11,6 +11,15 @@ from .notes import MAX_NOTE_BYTES
 from .themes import DEFAULT
 from .urls import Urls
 
+CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; "
+       "font-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; "
+       "base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+# the radio page plays streams from other servers (the addresses come from files in the library), so only it may load media from anywhere
+RADIO_CSP = CSP.replace("default-src 'self';", "default-src 'self'; media-src 'self' http: https:;", 1)
+# the live-channel page also fetches the stream itself (hls.js, no worker) and plays it from a media source
+IPTV_CSP = (RADIO_CSP.replace("media-src 'self' http: https:;", "media-src 'self' blob: http: https:;", 1)
+            .replace("connect-src 'self';", "connect-src 'self' http: https:;", 1))
+
 
 @dataclass
 class Ctx:
@@ -819,7 +828,7 @@ def iptv_page(ctx: Ctx, title: str, *, stations: list, download_url: str, text_u
 def radio_page(ctx: Ctx, title: str, *, stations: list, download_url: str, text_url: str, back_url: str, logo_url: str = "",
                relay_urls: list | None = None, always: list | None = None) -> str:
     """The radio player for a station file: the stations are written by the owner of the library, the browser plays the stream
-    itself (an <audio> element; the page's CSP allows media from anywhere, see app.RADIO_CSP). radio.js does the rest."""
+    itself (an <audio> element; the page's CSP allows media from anywhere, see RADIO_CSP). radio.js does the rest."""
     name = title.rsplit(".", 1)[0] if "." in title else title
     first_name, first_url = stations[0]
     heading = first_name or name
