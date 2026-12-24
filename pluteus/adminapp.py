@@ -335,7 +335,7 @@ def create_admin_app(main_app) -> Starlette:
         model = AdminModel(config_path)
         return HTMLResponse(adminweb.users_page(ctx, model.users(), model.root_names(), me, flash, error,
                                                 keys=state.appkey_users(), new_key=new_key,
-                                                address=address), status_code)
+                                                address=address, server_users=model.server_users(), link_keys=state.link_keys()), status_code)
 
     @guarded
     async def users(request, user):
@@ -452,6 +452,13 @@ def create_admin_app(main_app) -> Starlette:
         return done("/users", "keyrevoked")
 
     @guarded
+    async def revoke_server_key(request, user):
+        name = _first(await form_of(request), "name")
+        await run_in_threadpool(state.revoke_link_key, name)
+        log.info("admin %s: link key revoked for server user %r", user.name, name[:40])
+        return done("/users", "serverkeyrevoked")
+
+    @guarded
     async def relay_stop(request, user):
         try:
             number = int(_first(await form_of(request), "id"))
@@ -516,6 +523,7 @@ def create_admin_app(main_app) -> Starlette:
         Route("/debug", debug_page), Route("/debug/on", debug_on, methods=["POST"]), Route("/debug/off", debug_off, methods=["POST"]),
         Route("/debug/clear", debug_clear, methods=["POST"]), Route("/debug/download", debug_download),
         Route("/users/appkey", make_appkey, methods=["POST"]), Route("/users/appkey/revoke", revoke_appkey, methods=["POST"]),
+        Route("/users/server/revoke", revoke_server_key, methods=["POST"]),
         Route("/", status), Route("/about", about), Route("/logout", logout, methods=["POST"]), Route("/security", security),
         Route("/libraries", libraries), Route("/libraries/add", library_add, methods=["POST"]),
         Route("/libraries/remove", library_remove, methods=["POST"]), Route("/libraries/subsonic", library_subsonic, methods=["POST"]), Route("/libraries/browse", library_browse),

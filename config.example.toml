@@ -164,6 +164,11 @@ roots = ["books"]           # only these roots; ["*"] = every root; no list = no
 # notes = true              # may write shared notes into libraries that have notes = "edit"
 # admin = true              # may sign in to the admin page (needs admin_port). Off by default.
 
+# A server user is another Pluteus server that may read this one (linked libraries, in progress). It has no password and can never sign in
+# on the site or the admin page: it only gets a read-only key, shown on the admin page's Users tab as a row you can revoke.
+# [[server_users]]
+# name = "phone"
+
 # A TV or Chromecast on your network (docs/cast.md). Needs cast = true above. Listed by address: discovery does not pass through Docker Desktop on Windows.
 # [[cast_devices]]
 # name = "Living room"

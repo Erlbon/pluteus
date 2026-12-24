@@ -115,6 +115,7 @@ class Config:
     relay_key: str = ""            # the key that encrypts stored logins and headers for protected streams; "" = pluteus makes one in the data folder (relay.key)
     cast: bool = False             # play files on TVs and Chromecasts on the network (cast.py, castdevices.py); the devices are listed in [[cast_devices]]
     cast_devices: tuple = ()       # the CastDevice entries of [[cast_devices]]
+    server_users: tuple = ()       # names from [[server_users]]: other pluteus servers that may read this one. Kept apart from `users` so none of them can ever sign in
     cast_media_base: str = ""      # how a device reaches this server, e.g. http://192.168.1.10:8100; "" = the address the user opened the page with
     update_check: bool = False     # the admin page asks GitHub once a day for a newer version and security advisories (opt-in)
     update_repo: str = "Erlbon/pluteus"   # owner/name of the repository to ask
@@ -134,6 +135,7 @@ _GLOBAL_KEYS = {"exclude", "extensions", "display_strip", "adult_marker", "priva
 MAX_ARTIST_LEVEL = 5
 _ROOT_KEYS = {"name", "path", "notes", "subsonic", "artist_level"}
 _USER_KEYS = {"name", "password_hash", "roots", "adult", "upload", "admin", "notes"}
+_SERVER_USER_KEYS = {"name"}
 _CAST_DEVICE_KEYS = {"name", "address", "kind", "users"}
 CAST_KINDS = ("cast",)
 _CAST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}")
@@ -226,7 +228,7 @@ def _check_keys(table: dict, allowed: set, where: str) -> None:
 def parse_config(data: dict, check_roots: bool = True) -> Config:
     from .fs import longpath
 
-    _check_keys(data, {"server", "roots", "users", "cast_devices"} | _GLOBAL_KEYS, "the top level")
+    _check_keys(data, {"server", "roots", "users", "server_users", "cast_devices"} | _GLOBAL_KEYS, "the top level")
     server = data.get("server", {})
     _check_keys(server, _SERVER_KEYS | _GLOBAL_KEYS, "[server]")
     # Settings may live in [server] or above the first table header; [server] wins.
@@ -275,6 +277,16 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
                            _flag(u, "admin", False, where), False, _flag(u, "notes", False, where))
     if not users:
         raise ConfigError("no [[users]] defined")
+
+    server_users = []
+    for s in data.get("server_users", []):
+        _check_keys(s, _SERVER_USER_KEYS, "[[server_users]] %r" % s.get("name", "?"))
+        name = s.get("name", "")
+        if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+            raise ConfigError("server user name %r must use only letters, digits, - and _" % name)
+        if name in users or name in server_users:
+            raise ConfigError("server user %r has the same name as another user" % name)
+        server_users.append(name)
 
     cast_devices = []
     for s in data.get("cast_devices", []):
@@ -343,7 +355,7 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
     if secure not in ("auto", "always", "never"):
         raise ConfigError('cookie_secure must be "auto", "always" or "never" (or true/false)')
     return Config(
-        roots=roots, users=users,
+        roots=roots, users=users, server_users=tuple(server_users),
         data_dir=str(opts.get("data_dir", "")), themes_dir=str(opts.get("themes_dir", "")), theme=theme,
         session_days=session_days, cookie_secure=secure, trust_proxy=_flag(server, "trust_proxy", False),
         allowed_hosts=tuple(str(h).strip().lower() for h in server.get("allowed_hosts", ()) if str(h).strip()),

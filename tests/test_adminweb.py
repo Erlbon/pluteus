@@ -61,6 +61,19 @@ def test_the_admin_page_is_off_by_default_and_the_admin_flag_defaults_to_false()
     assert parse_config(conf(admin_port=8101), check_roots=False).admin_port == 8101
 
 
+def test_a_server_user_needs_no_password_and_is_never_one_of_the_users():
+    data = conf()
+    data["server_users"] = [{"name": "phone"}]
+    cfg = parse_config(data, check_roots=False)
+    assert cfg.server_users == ("phone",) and "phone" not in cfg.users
+    data["server_users"] = [{"name": "u"}]
+    with pytest.raises(ConfigError, match="same name"):
+        parse_config(data, check_roots=False)
+    data["server_users"] = [{"name": "phone", "password_hash": "scrypt$1$2$3$4$5"}]               # a password would make it a user
+    with pytest.raises(ConfigError, match="unknown key"):
+        parse_config(data, check_roots=False)
+
+
 def test_admin_port_needs_an_admin_user_and_its_own_port():
     data = conf(admin_port=8101)
     data["users"][0]["admin"] = False

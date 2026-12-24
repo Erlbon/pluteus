@@ -53,6 +53,9 @@ class AdminModel:
     def users(self) -> list:
         return list(self.config().users.values())
 
+    def server_users(self) -> list:
+        return list(self.config().server_users)
+
     def root_names(self) -> list:
         return list(self.config().roots)
 
