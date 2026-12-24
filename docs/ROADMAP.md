@@ -326,7 +326,7 @@ delegation (card 85) only the folder, download and viewer routes move out of `ap
 - **107B Addresses:** private addresses (Tailscale, home network) as they are; a public address only over https with its certificate
   checked. Never plain http over the internet.
 
-**Decided on the second decision page (owner, 2026-12-24, questions 118-124, all as recommended):**
+**Decided on the second decision page (owner, 2026-12-24, questions 118-125; 118 to 124 all as recommended):**
 
 - **118C Home card and "not reachable":** the "Linked servers" card on the home page, under Browse, makes no call: it shows what this server last saw
   (kept in memory while it runs: last answered, first failure since), and every call to that server updates it. The page of a linked server
@@ -337,6 +337,7 @@ delegation (card 85) only the folder, download and viewer routes move out of `ap
 - **122A Covers:** passed through live with the other server's ETag and one-day header, a 304 passed on, nothing stored here; shown only when the other server makes them.
 - **123A Downloads:** streamed through piece by piece with Range passed on.
 - **124B Two pull requests:** step 4 (home card, library and folder pages, downloads, the two readers opening at the start, covers, "not reachable", who sees what), then step 4b (place and "Continue reading").
+- **125A Removing a linked server:** the places saved for its books are deleted with the link, like the "Seen by" ticks. Built in step 4b (`linked_delete`).
 
 **Open questions:**
 
