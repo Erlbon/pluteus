@@ -27,7 +27,7 @@ from starlette.middleware import Middleware
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
-from . import __version__, adminweb, cbz, folderpick, uploads, useredit
+from . import __version__, adminweb, cbz, folderpick, linkclient, uploads, useredit, vault
 from .admin import AdminModel
 from .bodies import read_limited
 from .app import _PLAIN_HOST as PLAIN_HOST
@@ -329,13 +329,14 @@ def create_admin_app(main_app) -> Starlette:
             return JSONResponse({"error": "That folder does not exist."}, 404)
 
     # ---- users ------------------------------------------------------------------------------------------------------------
-    def users_html(me: str, flash: str = "", error: str = "", status_code: int = 200, new_key=None, address: str = ""):
+    def users_html(me: str, flash: str = "", error: str = "", status_code: int = 200, new_key=None, address: str = "", invite=None):
         if not config_path:
             return HTMLResponse(adminweb.users_page(ctx, [], [], me, can_edit=False), status_code)
         model = AdminModel(config_path)
         return HTMLResponse(adminweb.users_page(ctx, model.users(), model.root_names(), me, flash, error,
                                                 keys=state.appkey_users(), new_key=new_key,
-                                                address=address, server_users=model.server_users(), link_keys=state.link_keys()), status_code)
+                                                address=address, server_users=model.server_users(), link_keys=state.link_keys(),
+                                                invite=invite, linked=state.linked_list()), status_code)
 
     @guarded
     async def users(request, user):
@@ -376,6 +377,7 @@ def create_admin_app(main_app) -> Starlette:
         except OSError as e:
             return await run_in_threadpool(users_html, user.name, "", "The configuration file cannot be written: %s" % e, 500)
         auth.set_users(new_cfg.users)           # also drops every remembered login, so a removed or changed user stops at once
+        st.link_users["now"] = new_cfg.server_users          # the same for the servers that may link in
         log.info("admin %s: users %s", user.name, code)
         return done("/users", code)
 
@@ -428,6 +430,21 @@ def create_admin_app(main_app) -> Starlette:
         return await change(request, user, action)
 
     @guarded
+    async def add_server_user(request, user):
+        def action(model, form):
+            return "serveradded", model.add_server_user(_first(form, "name"), roots_of(form), "adult" in form, "video" in form)
+        return await change(request, user, action)
+
+    @guarded
+    async def remove_server_user(request, user):
+        def action(model, form):
+            name = _first(form, "name")
+            new_cfg = model.remove_server_user(name)
+            state.revoke_link_key(name)                   # a server user taken out of the file keeps neither key nor invite
+            return "serverremoved", new_cfg
+        return await change(request, user, action)
+
+    @guarded
     async def make_appkey(request, user):
         """A new music app key for one user; shown once, on the page that answers (no redirect, so it is not kept in a URL)."""
         if not config_path:
@@ -457,6 +474,48 @@ def create_admin_app(main_app) -> Starlette:
         await run_in_threadpool(state.revoke_link_key, name)
         log.info("admin %s: link key revoked for server user %r", user.name, name[:40])
         return done("/users", "serverkeyrevoked")
+
+    @guarded
+    async def make_invite(request, user):
+        """An invite for one server user, shown once on the page that answers (no redirect, so it is not kept in a URL)."""
+        if not config_path:
+            return PlainTextResponse("No configuration file: server users cannot be used here.", 400)
+        name = _first(await form_of(request), "name")
+        if name not in AdminModel(config_path).server_users():
+            return PlainTextResponse("No such server user.", 400)
+        address = site_link(request).rstrip("/")                      # the site as this page was opened, as for an app key
+        if not address:
+            return PlainTextResponse("Open this page by the host name or address that the other server will use, then try again.", 400)
+        code = await run_in_threadpool(state.make_link_invite, name)
+        log.info("admin %s: invite made for server user %r", user.name, name[:40])
+        return await run_in_threadpool(users_html, user.name, "", "", 200, None, "", (name, "%s%s/%s" % (linkclient.PREFIX, address, code)))
+
+    @guarded
+    async def link_server(request, user):
+        """Paste an invite: swap its code for the other server's key and keep the key sealed. The key is never shown."""
+        form = await form_of(request)
+
+        def link() -> None:
+            address, host, code = linkclient.parse_invite(_first(form, "invite"))
+            name = vault.clean_name(_first(form, "name").strip() or host)
+            vlt = st.link_vault()                                       # before the code is used up: a key that cannot be kept must not be fetched
+            key = linkclient.accept(address, code)
+            state.linked_put(name, address, vlt.seal({"key": key}, "linked", name), vlt.key_id)
+            log.info("admin %s: linked to a server as %r", user.name, name[:40])
+        try:
+            await run_in_threadpool(link)
+        except (linkclient.LinkError, ValueError) as e:
+            return await run_in_threadpool(users_html, user.name, "", str(e), 400)
+        except vault.VaultError as e:
+            return await run_in_threadpool(users_html, user.name, "", "The key store cannot be used, so nothing was fetched: %s" % e, 500)
+        return done("/users", "linked")
+
+    @guarded
+    async def unlink_server(request, user):
+        name = _first(await form_of(request), "name")
+        await run_in_threadpool(state.linked_delete, name)
+        log.info("admin %s: linked server %r removed", user.name, name[:40])
+        return done("/users", "unlinked")
 
     @guarded
     async def relay_stop(request, user):
@@ -524,6 +583,10 @@ def create_admin_app(main_app) -> Starlette:
         Route("/debug/clear", debug_clear, methods=["POST"]), Route("/debug/download", debug_download),
         Route("/users/appkey", make_appkey, methods=["POST"]), Route("/users/appkey/revoke", revoke_appkey, methods=["POST"]),
         Route("/users/server/revoke", revoke_server_key, methods=["POST"]),
+        Route("/users/server/add", add_server_user, methods=["POST"]), Route("/users/server/remove", remove_server_user, methods=["POST"]),
+        Route("/users/server/invite", make_invite, methods=["POST"]),
+        Route("/users/linked", link_server, methods=["POST"]),
+        Route("/users/linked/remove", unlink_server, methods=["POST"]),
         Route("/", status), Route("/about", about), Route("/logout", logout, methods=["POST"]), Route("/security", security),
         Route("/libraries", libraries), Route("/libraries/add", library_add, methods=["POST"]),
         Route("/libraries/remove", library_remove, methods=["POST"]), Route("/libraries/subsonic", library_subsonic, methods=["POST"]), Route("/libraries/browse", library_browse),

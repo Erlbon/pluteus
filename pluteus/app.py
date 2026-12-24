@@ -1250,6 +1250,17 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             vault_state["problem"] = str(e)
             log.warning("the relay's stored streams are off: %s", e)
 
+    link_vault_cell: list = []
+
+    def link_vault() -> vault.Vault:
+        """The vault that seals the keys of linked servers: the relay's, or with the relay off the same key loaded the first time a server is
+        linked, so nothing is written to the data folder before then. Raises vault.VaultError when the key file cannot be used."""
+        if vault_state["vault"] is not None:
+            return vault_state["vault"]
+        if not link_vault_cell:
+            link_vault_cell.append(vault.Vault(vault.load_master(cfg.relay_key, cfg.data_dir)[0]))
+        return link_vault_cell[0]
+
     def stored_stream(user_name: str, name: str) -> tuple:
         """(entry, '') for the user's own stored stream `name`, or (None, a sentence saying why not). '' for a station that needs none."""
         if not name:
@@ -1901,7 +1912,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         *library_routes(cfg=cfg, lib=lib, urls=urls, meta=meta, state=state, guarded=guarded, ctx_for=ctx_for, may_edit_notes=may_edit_notes,
                         note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn),
         *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], answer=answer,
-                     make_thumb_in_turn=make_thumb_in_turn),
+                     make_thumb_in_turn=make_thumb_in_turn, guesses=FailureLimiter(max_per_ip=5), client_ip=limiter_ip),
         Route("/shell", shell),
         Route("/relay/{root}/{path:path}", relay_stream),
         Route("/relay-piece/{token}", relay_piece),
@@ -2228,6 +2239,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     app.state.relay_limits = relay_limits
     app.state.cast_manager = cast_manager
     app.state.relay_vault = vault_state
+    app.state.link_vault = link_vault
+    app.state.link_users = link_users
     app.state.config_path = config_path
     app.state.started = time.time()
     app.state.asset_routes = [r for r in routes if r.path in ("/static/{path:path}", "/favicon.ico", "/theme/{name}/{path:path}")]

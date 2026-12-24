@@ -7,6 +7,7 @@ backup API (safe while the server runs). With no data_dir the state lives in mem
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -39,6 +40,9 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS appkeys (username TEXT PRIMARY KEY, secret TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkkeys (
     username TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created REAL NOT NULL, last_seen REAL);
+CREATE TABLE IF NOT EXISTS linkinvites (username TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS linkedservers (
+    name TEXT PRIMARY KEY, address TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS streams (username TEXT NOT NULL, name TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL,
     PRIMARY KEY (username, name));
 CREATE TABLE IF NOT EXISTS shelves (
@@ -328,6 +332,8 @@ class StateDB:
         return {r[0]: (r[1], r[2], r[3]) for r in self._all("SELECT username, prefix, created, last_seen FROM linkkeys")}
 
     def revoke_link_key(self, username: str) -> int:
+        """Take a server user's access away: its key, and an invite not yet used (which would give a new key)."""
+        self._write("DELETE FROM linkinvites WHERE username=?", (username,))
         return self._write("DELETE FROM linkkeys WHERE username=?", (username,))
 
     def purge_link_keys(self, existing) -> None:
@@ -335,6 +341,48 @@ class StateDB:
         for name in self.link_keys():
             if name not in existing:
                 self.revoke_link_key(name)
+
+    # ---- link invites: a one-time code that another server swaps for the server user's key (linkapi.py, /link/v1/accept) -----------
+    LINK_INVITE_SECONDS = 600
+
+    def make_link_invite(self, username: str, now=None) -> str:
+        """A new invite code for a server user; an earlier unused one stops working. Only its SHA-256 is kept, so the code is shown once."""
+        now = time.time() if now is None else now
+        code = "pli_" + secrets.token_urlsafe(24)
+        self._write("INSERT OR REPLACE INTO linkinvites VALUES (?,?,?)",
+                    (username, hashlib.sha256(code.encode("utf-8")).hexdigest(), now + self.LINK_INVITE_SECONDS))
+        return code
+
+    def take_link_invite(self, code: str, now=None):
+        """The server user this code is an invite for, or None (wrong, used or expired). The invite is used up by it. Every pending invite
+        is compared, in constant time, whether or not an earlier one matched, so the time taken says nothing about the code."""
+        now = time.time() if now is None else now
+        wanted = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        found = None
+        with self._lock, self._db:
+            for username, code_hash, expires in self._db.execute("SELECT username, code_hash, expires FROM linkinvites").fetchall():
+                if hmac.compare_digest(code_hash, wanted):
+                    found = username if expires > now else None
+                    self._db.execute("DELETE FROM linkinvites WHERE username=?", (username,))
+                elif expires <= now:
+                    self._db.execute("DELETE FROM linkinvites WHERE username=?", (username,))
+        return found
+
+    # ---- linked servers: the other pluteus servers this one reads from. The key is sealed by the caller (vault.py); this only stores it ----
+    def linked_put(self, name: str, address: str, blob: bytes, key_id: str, now=None) -> None:
+        self._write("INSERT OR REPLACE INTO linkedservers VALUES (?,?,?,?,?)", (name, address, blob, key_id, time.time() if now is None else now))
+
+    def linked_list(self) -> dict:
+        """{name: (address, when it was linked)}."""
+        return {r[0]: (r[1], r[2]) for r in self._all("SELECT name, address, created FROM linkedservers ORDER BY name COLLATE NOCASE")}
+
+    def linked_get(self, name: str):
+        """(address, sealed key, key id) or None."""
+        row = self._one("SELECT address, blob, key_id FROM linkedservers WHERE name=?", (name,))
+        return None if row is None else (row[0], bytes(row[1]), row[2])
+
+    def linked_delete(self, name: str) -> int:
+        return self._write("DELETE FROM linkedservers WHERE name=?", (name,))
 
     # ---- shelves: each user's "favourite" and "next" (read next) lists of files and folders ------------------------------------
     SHELVES = ("favourite", "next")

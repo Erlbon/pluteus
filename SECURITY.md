@@ -22,7 +22,17 @@ and its copies hold nothing that can be used as a key. A server user (`[[server_
 nothing else, sent as `Authorization: Bearer ...`; that address answers to no other login. It only reads: libraries named for that server user
 in `config.toml`, never an upload folder, notes or the admin page; `.adult` folders only when it has `adult = true` (and then marked as adult in
 what it is sent), `.private` folders stay closed unless the file names the server user, and video only with `video = true`. A key made again or revoked on the admin page, or
-a server user taken out of the file, stops working at once.
+a server user taken out of the file, stops working at once. The admin page's Users tab can add and remove a server user (it edits the entry in `config.toml`, comments
+kept); removing one also deletes its key and any invite not yet used. Changing the rights of an existing server user is done in the file.
+
+**An invite** is the only way a server user's key is made, and nobody sees or copies the key. "Make an invite" on the admin page's Users tab shows a code once
+(192 random bits; works once, for ten minutes; only its SHA-256 is kept; a newer invite for the same server user replaces it). The other server swaps it at
+`POST /link/v1/accept`, the one address under `/link/v1` that needs no key: it compares every pending code in constant time, answers a wrong, used or expired code
+the same way (403), turns an address away after five wrong ones in five minutes (429, counted apart from logins), takes the code in the body so no access log
+has it, and makes the key, which replaces any earlier key of that server user. Whoever holds an invite within its ten minutes can link as that server user, so
+give it only to the other server's administrator. On the receiving side the key is kept sealed with the vault (`relay_key`, or `relay.key` in the data folder,
+made the first time a server is linked: keep it with your backups) and is never shown. A call to a linked server uses a private address (a home network,
+Tailscale) as it is, a public address only over https with its certificate checked, and never follows a redirect.
 
 **The shared anonymous login** (`anonymous_user`) is one user for everyone without a login: reading positions, shelves and bookmarks made
 through it are shared by all who use it. Its settings cannot be changed through the site.

@@ -1,4 +1,4 @@
-"""Add, change and remove [[users]] in config.toml without touching anything else in the file.
+"""Add, change and remove [[users]] (and add and remove [[server_users]]) in config.toml without touching anything else in the file.
 
 Text-level editing on purpose: a TOML writer would throw away the comments. Every edit is
 re-parsed and validated (and checked to have done what was asked) BEFORE anything is written;
@@ -16,7 +16,7 @@ import threading
 import time
 import tomllib
 
-from .config import ConfigError, Config, check_config_paths, parse_config, resolve_relative_paths
+from .config import ConfigError, Config, ServerUser, check_config_paths, parse_config, resolve_relative_paths
 
 
 class EditError(Exception):
@@ -50,15 +50,16 @@ def _join(lines: list, nl: str, trailing: bool) -> str:
     return nl.join(lines) + (nl if trailing and lines else "")
 
 
-def _user_blocks(lines: list) -> list:
+def _user_blocks(lines: list, table: str = "users") -> list:
+    """The [[<table>]] blocks: [[users]] by default, [[server_users]] when asked."""
     heads = []
     for i, line in enumerate(lines):
         m = _TABLE.match(line)
         if m:
-            heads.append((i, m.group(1) == "[[" and m.group(2).strip() == "users"))
+            heads.append((i, m.group(1) == "[[" and m.group(2).strip() == table))
     blocks = []
-    for k, (start, is_users) in enumerate(heads):
-        if not is_users:
+    for k, (start, is_wanted) in enumerate(heads):
+        if not is_wanted:
             continue
         end = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
         name = None
@@ -74,11 +75,11 @@ def _user_blocks(lines: list) -> list:
     return blocks
 
 
-def _find(lines: list, name: str) -> dict:
-    for b in _user_blocks(lines):
+def _find(lines: list, name: str, table: str = "users") -> dict:
+    for b in _user_blocks(lines, table):
         if b["name"] == name:
             return b
-    raise EditError("no user named %r" % name)
+    raise EditError("no %s named %r" % ("server user" if table == "server_users" else "user", name))
 
 
 def _value_end(body: list, i: int) -> int:
@@ -142,9 +143,27 @@ def add_user_text(text: str, name: str, password_hash: str, roots=(), adult: boo
         block.append("admin = true")
     if notes:
         block.append("notes = true")
+    return _append_block(lines, nl, block)
+
+
+def _append_block(lines: list, nl: str, block: list) -> str:
     while lines and not lines[-1].strip():
         lines.pop()
     return _join(lines + ([""] if lines else []) + block, nl, True)
+
+
+def add_server_user_text(text: str, name: str, roots=(), adult: bool = False, video: bool = False) -> str:
+    lines, nl, _ = _parse(text)
+    if any(b["name"] == name for b in _user_blocks(lines, "server_users")):
+        raise EditError("server user %r already exists" % name)
+    block = ["[[server_users]]", "name = %s" % _q(name)]
+    if roots:
+        block.append(_roots_line(roots))
+    if adult:
+        block.append("adult = true")
+    if video:
+        block.append("video = true")
+    return _append_block(lines, nl, block)
 
 
 def set_user_text(text: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None) -> str:
@@ -181,9 +200,9 @@ def _cut_block(lines: list, start: int, end: int) -> None:
     del lines[start:end]
 
 
-def remove_user_text(text: str, name: str) -> str:
+def remove_user_text(text: str, name: str, table: str = "users") -> str:
     lines, nl, trailing = _parse(text)
-    b = _find(lines, name)
+    b = _find(lines, name, table)
     _cut_block(lines, b["start"], b["end"])
     return _join(lines, nl, trailing)
 
@@ -290,3 +309,15 @@ def remove_user(path: str, name: str) -> Config:
     with EDIT_LOCK:
         new = remove_user_text(read_config_text(path), name)
         return apply_edit(path, new, lambda c: name not in c.users)
+
+
+def add_server_user(path: str, name: str, roots=(), adult: bool = False, video: bool = False) -> Config:
+    with EDIT_LOCK:
+        new = add_server_user_text(read_config_text(path), name, tuple(roots), adult, video)
+        return apply_edit(path, new, lambda c: c.server_users.get(name) == ServerUser(name, tuple(roots), adult, video))
+
+
+def remove_server_user(path: str, name: str) -> Config:
+    with EDIT_LOCK:
+        new = remove_user_text(read_config_text(path), name, "server_users")
+        return apply_edit(path, new, lambda c: name not in c.server_users)

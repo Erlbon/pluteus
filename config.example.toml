@@ -166,6 +166,8 @@ roots = ["books"]           # only these roots; ["*"] = every root; no list = no
 
 # A server user is another Pluteus server that may read this one (linked libraries, in progress). It has no password and can never sign in
 # on the site or the admin page: it only gets a read-only key, shown on the admin page's Users tab as a row you can revoke.
+# Add and remove server users on the admin page's Users tab (it writes this block); change the rights of an existing one here.
+# The key is made by an invite: "Make an invite" on its row, pasted on the other server under Linked servers. Nobody copies the key.
 # It reads through /link/v1 and sees only your own libraries, as far as you allow here. There is no upload, admin or notes for it.
 # [[server_users]]
 # name = "phone"
