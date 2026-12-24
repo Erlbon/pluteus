@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS linkinvites (username TEXT PRIMARY KEY, code_hash TEX
 CREATE TABLE IF NOT EXISTS linkedservers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkedseen (name TEXT NOT NULL, username TEXT NOT NULL, PRIMARY KEY (name, username));
+CREATE TABLE IF NOT EXISTS linkedprogress (
+    username TEXT NOT NULL, name TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, adult INTEGER NOT NULL, pages INTEGER NOT NULL,
+    locator TEXT NOT NULL DEFAULT '', percent REAL NOT NULL DEFAULT 0, updated REAL NOT NULL DEFAULT 0, dismissed REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (username, name, root, path));
 CREATE TABLE IF NOT EXISTS streams (username TEXT NOT NULL, name TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL,
     PRIMARY KEY (username, name));
 CREATE TABLE IF NOT EXISTS shelves (
@@ -273,7 +277,7 @@ class StateDB:
     # Every table that holds rows per user name. A name that leaves the configuration takes all of them with it, so a new
     # user who is later given the same name starts empty (purge_user). A new per-user table must be added here.
     USER_TABLES = ("sessions", "devices", "appkeys", "streams", "playqueue", "progress", "dismissed", "prefs", "shelves",
-                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen")
+                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen", "linkedprogress")
 
     def purge_user(self, username: str) -> int:
         """Delete everything kept for one user name: sessions and known devices, the app key, stored stream logins, the
@@ -385,6 +389,7 @@ class StateDB:
     def linked_delete(self, name: str) -> int:
         with self._lock, self._db:
             self._db.execute("DELETE FROM linkedseen WHERE name=?", (name,))
+            self._db.execute("DELETE FROM linkedprogress WHERE name=?", (name,))
             return self._db.execute("DELETE FROM linkedservers WHERE name=?", (name,)).rowcount
 
     EVERYONE = ":everyone"          # in linkedseen.username: a user name has no colon (config.py), so it cannot be one
@@ -406,6 +411,40 @@ class StateDB:
         """The linked servers this user sees, by name."""
         return [r[0] for r in self._all("SELECT DISTINCT name FROM linkedseen WHERE username IN (?, ?) ORDER BY name COLLATE NOCASE",
                                         (username, self.EVERYONE))]
+
+    # The place in a linked server's book, kept here only. `adult` is the mark the other server gave the book's folder when it was last opened:
+    # the home page makes no call, so the 18+ rule is kept from this copy. A row is made when the book is opened, so the mark is always known.
+    def linked_opened(self, username: str, name: str, root: str, path: str, adult: bool, pages: int) -> None:
+        self._write("INSERT INTO linkedprogress (username, name, root, path, adult, pages) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT (username, name, root, path) DO UPDATE SET adult=excluded.adult, pages=excluded.pages",
+                    (username, name, root, path, int(adult), pages))
+
+    def linked_place(self, username: str, name: str, root: str, path: str, may_adult: bool):
+        """The saved place, {} for a book that was opened but has none, None for one this user never opened or may not see."""
+        row = self._one("SELECT locator, percent, updated FROM linkedprogress WHERE username=? AND name=? AND root=? AND path=? AND adult<=?",
+                        (username, name, root, path, int(may_adult)))
+        if row is None:
+            return None
+        return {"locator": row[0], "percent": row[1], "updated": row[2]} if row[0] else {}
+
+    def linked_place_put(self, username: str, name: str, root: str, path: str, may_adult: bool, locator: str, percent: float, now=None) -> bool:
+        """False when linked_place gives None: nothing is stored then."""
+        return self._write("UPDATE linkedprogress SET locator=?, percent=?, updated=? WHERE username=? AND name=? AND root=? AND path=? AND adult<=?",
+                           (locator, min(1.0, max(0.0, percent)), time.time() if now is None else now,
+                            username, name, root, path, int(may_adult))) > 0
+
+    def linked_dismiss(self, username: str, name: str, root: str, path: str, now=None) -> None:
+        """As dismiss_progress: off the home page list until it is read again, the place is kept."""
+        self._write("UPDATE linkedprogress SET dismissed=? WHERE username=? AND name=? AND root=? AND path=?",
+                    (time.time() if now is None else now, username, name, root, path))
+
+    def linked_unfinished(self, username: str, may_adult: bool, limit: int) -> list:
+        """The linked books this user left unfinished, newest first, of the servers they are ticked for now."""
+        rows = self._all("SELECT name, root, path, pages, percent, updated FROM linkedprogress WHERE username=? AND adult<=? "
+                         "AND locator<>'' AND percent<0.98 AND updated>dismissed "
+                         "AND name IN (SELECT name FROM linkedseen WHERE username IN (?, ?)) ORDER BY updated DESC LIMIT ?",
+                         (username, int(may_adult), username, self.EVERYONE, limit))
+        return [dict(zip(("name", "root", "path", "pages", "percent", "updated"), r)) for r in rows]
 
     # ---- shelves: each user's "favourite" and "next" (read next) lists of files and folders ------------------------------------
     SHELVES = ("favourite", "next")

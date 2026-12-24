@@ -547,7 +547,7 @@ def _seen_by(name: str, usernames: list, seen: set) -> str:
 def _linked_servers_box(linked: dict, usernames: list, seen: dict) -> str:
     """The servers this one is linked to: their address, when they were linked and who sees them. The key that was swapped is never shown."""
     rows = [[escape(name), "<code>%s</code>" % escape(address), escape(ago(made)), _seen_by(name, usernames, seen.get(name, set())),
-             _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key is deleted here." % name, True)]
+             _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key and the reading places in its books are deleted here." % name, True)]
             for name, (address, made) in linked.items()]
     table = _table(["Name", "Address", "Linked", "Seen by", ""], rows, "No linked servers.", labels=True)
     paste = ("<form class='pl-admin-form' method='post' action='/users/linked'>"

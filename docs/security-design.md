@@ -53,6 +53,7 @@ is never followed.
 - Everyone who sees it reads as one guest of the other server. So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
 - The other server's answers are not trusted. File names, book details and page counts are checked on the way in. A download is passed through with only a few of its headers taken, in a fixed form. Its type is always `application/octet-stream`, the file name is made here, and `X-Content-Type-Options: nosniff` is added. A cover or a comic page keeps its type only if it is a plain picture type.
 - Of the browser's request headers only `Range`, `If-Range` and `If-None-Match` go on. The key goes only to the address the administrator linked.
+- The place in a linked book is kept here, per user, and never sent to the other server. A place can be saved only for a book the user opened. The adult mark of the book's folder is stored with it, because the home page asks no other server: a user without the adult right, or no longer ticked, does not see the book on the home page and cannot read or write its place. If the other server marks a folder later, the title leaves the home page when the user next tries to open the book.
 
 ## The shared anonymous login
 

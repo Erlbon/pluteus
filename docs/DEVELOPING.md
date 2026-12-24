@@ -125,7 +125,7 @@ digest. The fixes arrive with a new Pluteus version that moves the digest. To ta
 | `/kosync/...` | KOReader progress sync (`kosync = true`) |
 | `/kobo/<app key>/...` | Kobo sync for a Kobo's own reader (`kobo = true`) |
 | `/link/v1/...` | what a linked server may ask |
-| `/linked/{server}/...` | a linked server's folders, readers, downloads and covers, drawn through its `/link/v1` (`linkedroutes.py`) |
+| `/linked/{server}/...` | a linked server's folders, readers, downloads and covers, drawn through its `/link/v1`, and the place in its books, kept here (`linkedroutes.py`) |
 | `/ereader`, `/e` | the library as plain pages for an e-reader's web browser |
 | `/thumb/{root}/{path}?w=N` | cover thumbnail (`thumbnails = true`) |
 | `/cover/{root}/{path}` | the picture of a song or a folder (player, folder page) |

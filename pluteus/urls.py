@@ -159,6 +159,9 @@ class LinkedUrls(Urls):
     def api(self, kind: str, root: str, parts) -> str:
         return "%s/api/%s" % (self.linked(self.server), "/".join(quote(s, safe="") for s in (kind, root, *parts)))
 
+    def dismiss(self, root: str, parts) -> str:
+        return self._build("dismiss", root, parts)
+
 
 def with_page(href: str, page: int) -> str:
     return href if page <= 1 else "%s?page=%d" % (href, page)

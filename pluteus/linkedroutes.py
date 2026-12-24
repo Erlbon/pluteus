@@ -8,7 +8,11 @@ server never reads that server's files. The pages are the ordinary folder page a
   /linked/<server>/browse/<library>/...     a folder page (the other server lists it; a page asks live)
   /linked/<server>/read/<library>/<file>    an EPUB or a comic in the readers (a comic carries its page count: ?pages=N)
   /linked/<server>/dl|cbz|thumb/...         the file, a comic's page or a cover, passed through piece by piece
-  /linked/<server>/api/...                  answers "nothing saved": the readers' place is not kept for a linked book yet
+  /linked/<server>/api/progress/...         the readers' place in a linked book
+  /linked/<server>/dismiss/...              takes a linked book off the home page's list
+
+The place in a linked book is kept here (state.linked_opened and on) and never sent to the other server; keeping it and listing unfinished
+books on the home page make no call. Opening a book does: it asks for the folder's adult mark, which is stored with the place.
 
 Who sees a server is ticked on the admin Users tab (state.linked_seen_set); anyone else gets "not found", also by direct address. Everyone
 reads as one guest on the other server, so the 18+ rule is kept here as well: a user without the adult right never gets an entry or a folder
@@ -31,10 +35,11 @@ from urllib.parse import quote, urlencode
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from . import kinds, linkclient, vault, web
+from .bodies import read_place
 from .fs import Entry, NotFound, PathError, check_segment, clamp_time
 from .libraryroutes import _page_number, _parts, attachment
 from .linkclient import LinkError
@@ -124,7 +129,8 @@ def _listing(items: list, parts: tuple, may_adult: bool) -> tuple:
 
 
 def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
-    """(routes, card). card(user) is [(name, what was last seen of it)] for each linked server the user sees: the home page's box, no call made."""
+    """(routes, card, unfinished). card(user) is [(name, what was last seen of it)] for each linked server the user sees: the home page's box, no
+    call made. unfinished(user, limit) is the linked books the user left unfinished, as rows for the home page's list, no call made either."""
     last: dict = {}              # name -> [when it last answered, when it first failed since]
     adult_of: dict = {}          # (name, library, folder parts) -> (adult mark, until when it is kept)
 
@@ -148,10 +154,22 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             return "answered %s" % _clock(answered) if answered else "not asked since this server started"
         return [(name, line(name)) for name in state.linked_names_for(user.name)]
 
-    def target(user, name: str) -> tuple:
-        """(address, key) of a linked server this user sees. NotFound when it is not theirs to see, or not there."""
+    def unfinished(user, limit: int) -> list:
+        out = []
+        for r in state.linked_unfinished(user.name, user.adult, limit):
+            root, parts = r["root"], tuple(r["path"].split("/"))
+            u = LinkedUrls(urls.base, r["name"], {parts: r["pages"]})
+            out.append({"href": u.read(root, parts), "label": os.path.splitext(parts[-1])[0], "percent": r["percent"], "kind": kinds.kind_of(parts[-1]),
+                        "where": " / ".join((r["name"], root, *parts[-2:-1])), "dismiss": u.dismiss(root, parts), "updated": r["updated"]})
+        return out
+
+    def must_see(user, name: str) -> None:
         if name not in state.linked_names_for(user.name):
             raise NotFound("no such linked server")
+
+    def target(user, name: str) -> tuple:
+        """(address, key) of a linked server this user sees. NotFound when it is not theirs to see, or not there."""
+        must_see(user, name)
         found = state.linked_get(name)
         if found is None:
             raise NotFound("no such linked server")
@@ -173,10 +191,10 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         seen(name, True)
         return _json(status, body, name, path)
 
-    def folder_is_adult(address: str, key: str, name: str, root: str, folder: tuple) -> bool:
-        """The adult mark of a folder, from the other server (a listing of one entry); kept for a minute."""
+    def folder_is_adult(address: str, key: str, name: str, root: str, folder: tuple, live: bool = False) -> bool:
+        """The adult mark of a folder, from the other server (a listing of one entry); kept for a minute. live: asked for even when it is kept."""
         kept = adult_of.get((name, root, folder))
-        if kept and kept[1] > time.time():
+        if kept and kept[1] > time.time() and not live:
             return kept[0]
         mark = bool(ask(address, key, name, _api_path("browse", root, folder, "per_page=1")).get("adult"))
         if len(adult_of) > 500:
@@ -259,29 +277,42 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         if not user.adult and folder_is_adult(address, key, name, root, parts[:-1]):
             raise NotFound("an adult folder")
 
-    @as_file
+    @as_page
     async def read(request: Request, user):
         name, root = request.path_params["server"], request.path_params["root"]
         parts = _parts(request.path_params["path"])
         for part in (root, *parts):
             check_segment(part)
-        await run_in_threadpool(lambda: check_adult(user, name, *target(user, name), root, parts))
+        await run_in_threadpool(must_see, user, name)
+        if not parts:
+            raise NotFound("no file named")
+        comic = kinds.kind_of(parts[-1]) == "comic"
+        if not comic and not parts[-1].lower().endswith(".epub"):
+            return PlainTextResponse("There is no in-browser reader for this file type.", 404)
+        try:
+            count = int(request.query_params.get("pages", "0")) if comic else 0
+        except ValueError:
+            count = 0
+        if comic and not 0 < count <= 100000:
+            return PlainTextResponse("This comic cannot be opened here (its page count is not known). You can still download it.", 422)
+
+        def opened() -> None:
+            """Asks the other server, so one that is down is said so here and not by a reader without a book. The mark is stored also when it
+            keeps the user out: a book read before its folder was marked adult then leaves their home page."""
+            mark = folder_is_adult(*target(user, name), name, root, parts[:-1], live=True)
+            state.linked_opened(user.name, name, root, "/".join(parts), mark, count)
+            if mark and not user.adult:
+                raise NotFound("an adult folder")
+
+        await run_in_threadpool(opened)
         ctx = page_ctx(user, name)
         u = ctx.urls
         title, key = os.path.splitext(parts[-1])[0], hashlib.sha1(("%s/%s/%s" % (name, root, "/".join(parts))).encode()).hexdigest()[:12]
-        if kinds.kind_of(parts[-1]) == "comic":
-            try:
-                count = int(request.query_params.get("pages", "0"))
-            except ValueError:
-                count = 0
-            if not 0 < count <= 100000:
-                return PlainTextResponse("This comic cannot be opened here (its page count is not known). You can still download it.", 422)
+        if comic:
             return HTMLResponse(web.comic_reader_page(ctx, title, pages_url=u.cbz(root, parts), count=count, progress_url=u.api("progress", root, parts),
                                                       back_url=u.browse(root, parts[:-1]), key=key))
-        if parts[-1].lower().endswith(".epub"):
-            return HTMLResponse(web.epub_reader_page(ctx, title, "", book_url=u.download(root, parts), progress_url=u.api("progress", root, parts),
-                                                     back_url=u.browse(root, parts[:-1]), content_css_url=u.theme("_", "reader-content.css"), key=key))
-        return PlainTextResponse("There is no in-browser reader for this file type.", 404)
+        return HTMLResponse(web.epub_reader_page(ctx, title, "", book_url=u.download(root, parts), progress_url=u.api("progress", root, parts),
+                                                 back_url=u.browse(root, parts[:-1]), content_css_url=u.theme("_", "reader-content.css"), key=key))
 
     def passed_on(request: Request, user, kind: str, query: str = "") -> Response:
         """The file, a comic page or a cover from the other server, passed through piece by piece. Range, If-Range and If-None-Match go on
@@ -342,9 +373,30 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         width = request.query_params.get("w", "")
         return await run_in_threadpool(passed_on, request, user, "thumb", "w=" + width if width.isdigit() and len(width) <= 4 else "")
 
+    def the_book(request: Request, user) -> tuple:
+        """What linked_place and its neighbours in state.py are asked with, for a server this user sees."""
+        must_see(user, request.path_params["server"])
+        return user.name, request.path_params["server"], request.path_params["root"], "/".join(_parts(request.path_params["path"]))
+
     @guarded("api")
-    async def nothing_saved(request: Request, user):
-        raise NotFound("the place in a linked book is not kept yet")
+    async def progress(request: Request, user):
+        book = await run_in_threadpool(the_book, request, user)
+        if request.method == "PUT":
+            place, refused = await read_place(request)
+            if refused:
+                return refused
+            if not await run_in_threadpool(state.linked_place_put, *book, user.adult, *place):
+                raise NotFound("not a book this user opened")
+            return JSONResponse({"ok": True})
+        saved = await run_in_threadpool(state.linked_place, *book, user.adult)
+        if saved is None:
+            raise NotFound("not a book this user opened")
+        return JSONResponse(saved)
+
+    @guarded("web")
+    async def dismiss(request: Request, user):
+        await run_in_threadpool(lambda: state.linked_dismiss(*the_book(request, user)))
+        return RedirectResponse(urls.home(), 303)
 
     return [
         Route("/linked/{server}", server_page),
@@ -354,5 +406,6 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         Route("/linked/{server}/dl/{root}/{path:path}", download),
         Route("/linked/{server}/cbz/{root}/{path:path}", comic_page),
         Route("/linked/{server}/thumb/{root}/{path:path}", cover),
-        Route("/linked/{server}/api/{rest:path}", nothing_saved),
-    ], card
+        Route("/linked/{server}/api/progress/{root}/{path:path}", progress, methods=["GET", "PUT"]),
+        Route("/linked/{server}/dismiss/{root}/{path:path}", dismiss, methods=["POST"]),
+    ], card, unfinished
