@@ -524,7 +524,7 @@ def test_a_cover_passes_through_with_its_etag_and_a_304_and_covers_show_only_whe
     assert "Covers" not in plain and "thumb/books" not in plain
 
 
-def test_the_readers_open_a_linked_epub_and_comic_from_the_other_servers_files_and_nothing_is_saved(tmp_path, monkeypatch):
+def test_the_readers_open_a_linked_epub_and_comic_from_the_other_servers_files(tmp_path, monkeypatch):
     receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch)
     tick(admin, "Home", "reader")
     book = site.get("/linked/Home/read/books/a.epub", headers=READER).text
@@ -532,10 +532,81 @@ def test_the_readers_open_a_linked_epub_and_comic_from_the_other_servers_files_a
     comic = site.get("/linked/Home/read/books/c.cbz?pages=2", headers=READER).text
     assert "data-pages='/linked/Home/cbz/books/c.cbz'" in comic and "data-count='2'" in comic
     assert site.get("/linked/Home/cbz/books/c.cbz?page=1", headers=READER).content == png((0, 250, 0))
-    assert site.get("/linked/Home/api/progress/books/a.epub", headers=READER).status_code == 404         # "nothing saved": the readers open at the start
     assert site.get("/linked/Home/read/books/c.cbz", headers=READER).status_code == 422                  # a comic whose page count is not known
     assert site.get("/linked/Home/read/books/a.txt", headers=READER).status_code == 404                  # no reader for it
     assert site.get("/linked/Home/cbz/books/c.cbz?page=x", headers=READER).status_code == 400
+
+
+# ---- step 4b: the place in a linked book is kept on the receiving server ---------------------------------------------------------------
+def save_place(site, who, path, locator, percent):
+    return site.put("/linked/Home/api/progress/books/" + path, json={"locator": locator, "percent": percent}, headers={**who, **ORIGIN})
+
+
+def place(site, who, path):
+    return site.get("/linked/Home/api/progress/books/" + path, headers=who)
+
+
+def test_the_place_in_a_linked_book_is_kept_here_and_the_home_page_lists_it_without_a_call_even_when_the_server_is_down(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader", "grownup")
+    make_epub(str(tmp_path / "receiving" / "books" / "mine.epub"), title="Mine")
+    assert save_place(site, READER, "c.cbz", "page:0", 0.5).status_code == 404                            # only a book this user opened has a place
+    assert site.get("/linked/Home/read/books/c.cbz?pages=2", headers=READER).status_code == 200
+    assert place(site, READER, "c.cbz").json() == {} and "c.cbz" not in site.get("/", headers=READER).text   # opened, nothing saved yet
+    made = len(calls)
+    assert save_place(site, READER, "c.cbz", "page:0", 0.5).status_code == 200
+    assert place(site, READER, "c.cbz").json()["locator"] == "page:0"
+    assert site.put("/api/progress/books/mine.epub", json={"locator": "cfi", "percent": 0.3}, headers={**READER, **ORIGIN}).status_code == 200
+    assert len(calls) == made                                                                             # the other server is not told
+
+    def down(*args, **kwargs):
+        raise linkclient.LinkError("testserver cannot be reached (ConnectionRefusedError).")
+    monkeypatch.setattr(linkclient, "send", down)
+    home = site.get("/", headers=READER)
+    link = "/linked/Home/read/books/c.cbz?pages=2"
+    assert home.status_code == 200 and "href='%s'" % link in home.text and "Home / books" in home.text and "50%" in home.text
+    assert home.text.index("/read/books/mine.epub") < home.text.index(link)                               # among this server's own books, the newest first
+    assert save_place(site, READER, "c.cbz", "page:0", 0.6).status_code == 200 and len(calls) == made       # reading on while it is down keeps the place
+    tapped = site.get(link, headers=READER)
+    assert tapped.status_code == 503 and "Not reachable since" in tapped.text and "href='/'" in tapped.text
+    assert place(site, GROWNUP, "c.cbz").status_code == 404 and link not in site.get("/", headers=GROWNUP).text   # each user has their own
+    assert site.post("/linked/Home/dismiss/books/c.cbz", headers={**READER, **ORIGIN}, follow_redirects=False).status_code == 303
+    assert link not in site.get("/", headers=READER).text and place(site, READER, "c.cbz").json()["percent"] == 0.6   # off the list, the place is kept
+    save_place(site, READER, "c.cbz", "page:0", 0.7)
+    assert link in site.get("/", headers=READER).text
+    save_place(site, READER, "c.cbz", "page:1", 1)
+    assert link not in site.get("/", headers=READER).text                                                 # finished
+
+
+def test_a_user_who_is_unticked_or_has_not_the_adult_right_neither_sees_nor_writes_a_place_in_a_linked_book(tmp_path, monkeypatch):
+    receiving, site, admin, sharing_site, _ = linked_pair(tmp_path, monkeypatch)
+    state = receiving.state.state
+    tick(admin, "Home", "reader", "grownup")
+    secret = "Adult%20Shelf/secret.epub"
+    assert site.get("/linked/Home/read/books/" + secret, headers=READER).status_code == 404
+    assert save_place(site, READER, secret, "cfi", 0.4).status_code == 404 and place(site, READER, secret).status_code == 404
+    for who, path in ((READER, "a.epub"), (GROWNUP, secret)):
+        assert site.get("/linked/Home/read/books/" + path, headers=who).status_code == 200
+        assert save_place(site, who, path, "cfi", 0.4).status_code == 200
+    assert "secret" in site.get("/", headers=GROWNUP).text and "secret" not in site.get("/", headers=READER).text
+    config = tmp_path / "receiving" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace("adult = true\n", ""), encoding="utf-8")   # the right is taken away
+    assert "secret" not in site.get("/", headers=GROWNUP).text
+    assert place(site, GROWNUP, secret).status_code == 404 and save_place(site, GROWNUP, secret, "cfi", 0.5).status_code == 404
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (200, b'{"adult": true}'))                    # the other server marks the folder later
+    assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 404
+    assert "read/books/a.epub" not in site.get("/", headers=READER).text                                  # the title went when the mark was seen
+    link_to(monkeypatch, sharing_site)
+    assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 200
+    assert "read/books/a.epub" in site.get("/", headers=READER).text
+    tick(admin, "Home", "grownup")                                                                        # the reader is not ticked any more
+    assert "/linked/" not in site.get("/", headers=READER).text
+    assert place(site, READER, "a.epub").status_code == 404 and save_place(site, READER, "a.epub", "cfi", 0.9).status_code == 404
+    assert site.post("/linked/Home/dismiss/books/a.epub", headers={**READER, **ORIGIN}).status_code == 404
+    tick(admin, "Home", "reader")
+    assert place(site, READER, "a.epub").json()["percent"] == 0.4                                         # ticked again: the place was only hidden
+    admin.post("/users/linked/remove", content="name=Home", headers=ADMIN)
+    assert state._one("SELECT COUNT(*) FROM linkedprogress")[0] == 0                                       # the places go with the link
 
 
 def test_the_ticks_are_kept_with_the_link_and_go_with_it(tmp_path, monkeypatch):

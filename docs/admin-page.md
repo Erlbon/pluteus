@@ -112,7 +112,8 @@ Here you add users, change passwords, choose folders and rights, make app keys, 
 cannot remove yourself or the last administrator. See [Users and access](users-and-access.md).
 
 The tab also has **Server users** and **Linked servers**. With them, two Pluteus servers can connect to each other. A linked server's folders show
-on the home page of the users you tick. The place in a linked book is not kept yet.
+on the home page of the users you tick. The place in a linked book is kept on this server, for each user, and never sent to the other server.
+**Remove** deletes the key and those places.
 
 1. On the server that shares, add a server user and choose its libraries.
 2. Select **Make an invite** and copy the code. It works once, for ten minutes.

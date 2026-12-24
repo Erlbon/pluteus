@@ -38,7 +38,7 @@ from starlette.routing import Route
 from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, notes, opds, opds2, radio, relay, stationsave, streams, thumbs, textview, uploads, vault, web
 from . import status as statuspage
 from .auth import Authenticator
-from .bodies import read_limited
+from .bodies import read_limited, read_place
 from .cbz import CbzError
 from .config import MIME_TYPES, UPLOADS_ROOT, Config
 from .fs import Library, NotFound, PathError, Unavailable, clamp_time, longpath
@@ -59,6 +59,7 @@ log = logging.getLogger("pluteus")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LOGO_UPLOAD_MAX = 1_500_000          # the largest picture accepted for a station logo (bytes)
 LOGO_UPLOAD_SIDE = 512              # it is made no larger than this many pixels wide or tall
+HOME_RECENT = 6                     # how many unfinished files the home page lists
 LOGIN_FORM_COOKIE = "pluteus_login_form"   # the login form's token (see login_page_response)
 _PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "via")
 _PLAIN_HOST = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]")       # a host name or address, nothing that could break out of a link
@@ -744,8 +745,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                 out.append({"href": link, "label": os.path.splitext(parts[-1])[0], "percent": r["percent"], "kind": kind,
                             "where": r["root"] + (" / " + parent if parent else ""),
                             "dismiss": urls.dismiss(r["root"], parts),
-                            "download": urls.download(r["root"], parts), "name": parts[-1], "size": info.size})
-        return out[:6]
+                            "download": urls.download(r["root"], parts), "name": parts[-1], "size": info.size, "updated": r["updated"]})
+        return out[:HOME_RECENT]
 
     def shelf_entries(user, shelf: str, limit: int = 60) -> list:
         """[(row, parts, FileInfo or None)] of a shelf that this user can still open (moved, deleted or hidden ones are skipped,
@@ -800,7 +801,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             # a Kobo's built-in browser cannot run the normal pages (frames and scripts): it gets the plain e-reader pages.
             # Only the start page does this, so /shell still opens the full site on purpose.
             return RedirectResponse(urls.ereader(), 303)
-        recent =await run_in_threadpool(continue_reading, user)
+        recent = await run_in_threadpool(continue_reading, user) + await run_in_threadpool(linked_unfinished, user, HOME_RECENT)
+        recent = sorted(recent, key=lambda r: r["updated"], reverse=True)[:HOME_RECENT]
         read_next = await run_in_threadpool(shelf_items, user, "next")
         favourites = await run_in_threadpool(shelf_items, user, "favourite")
         stations = await run_in_threadpool(station_shortcuts, user)
@@ -1263,7 +1265,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             link_vault_cell.append(vault.Vault(vault.load_master(cfg.relay_key, cfg.data_dir)[0]))
         return link_vault_cell[0]
 
-    linked_site, linked_card = linked_routes(cfg=cfg, state=state, link_vault=link_vault, guarded=guarded, ctx_for=ctx_for, urls=urls)
+    linked_site, linked_card, linked_unfinished = linked_routes(cfg=cfg, state=state, link_vault=link_vault, guarded=guarded, ctx_for=ctx_for, urls=urls)
 
     def stored_stream(user_name: str, name: str) -> tuple:
         """(entry, '') for the user's own stored stream `name`, or (None, a sentence saying why not). '' for a station that needs none."""
@@ -1747,18 +1749,10 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)   # none for files you cannot see
         path = "/".join(await run_in_threadpool(lib.canonical_parts, user, root, info, parts))
         if request.method == "PUT":
-            if "application/json" not in request.headers.get("content-type", ""):
-                return JSONResponse({"error": "a JSON body is required"}, 415)
-            raw = await read_limited(request, 8192)
-            if raw is None:
-                return JSONResponse({"error": "body too large"}, 413)
-            try:
-                data = json.loads(raw)
-                locator, percent = data["locator"], float(data["percent"])
-            except (ValueError, KeyError, TypeError):
-                return JSONResponse({"error": "expected {locator, percent}"}, 400)
-            if not isinstance(locator, str) or not locator or len(locator) > 2048 or percent != percent:
-                return JSONResponse({"error": "invalid locator or percent"}, 400)
+            place, refused = await read_place(request)
+            if refused:
+                return refused
+            locator, percent = place
             def store() -> None:                                  # on a worker thread: a write waits for the disk, the event loop must not
                 state.put_progress(user.name, root, path, locator, percent)
                 if percent >= 0.98:                               # finished: it leaves the "Read next" list by itself

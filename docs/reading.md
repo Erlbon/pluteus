@@ -4,7 +4,7 @@ Open a folder and select **Read** beside a book, a comic or a PDF. Pluteus saves
 
 ## Your place, favourites and lists
 
-- **Pick up where you left off** on the home page shows the books, songs and videos that you have not finished. The **x** takes one off the list.
+- **Pick up where you left off** on the home page shows the books, songs and videos that you have not finished, also the books of a linked server. The **x** takes one off the list.
   Pluteus keeps its position, and the entry comes back when you open the file again.
 - The **star** beside a file or folder puts it in **Favourites**.
 - The **+** puts it on your **Read next** list. You can change the order with the arrows. A book that you finish leaves the list by itself.
