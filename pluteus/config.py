@@ -63,9 +63,21 @@ class ServerUser:
     roots: tuple = ()      # the libraries it may open; ("*",) = every library; empty = none
     adult: bool = False    # may be sent folders carrying the adult marker file (they are marked as adult in what is sent)
     video: bool = False    # may be sent video files: off unless switched on, a film does not suit a link
+    trusted: bool = False  # one of the owner's own servers: it may say which of this server's users is reading (card 126A)
 
-    def as_user(self) -> User:
-        return User(self.name, "", self.roots, self.adult, upload=False, admin=False, read_only=True, notes=False)
+    def as_user(self, reader: User | None = None) -> User:
+        """Who a request on this link acts as: the link's own guest, or (a trusted link that names a reader) that reader. A reader is limited
+        by the link as well: the libraries both allow, the adult right only when both have it. Never admin, upload or notes, and read only,
+        so an administrator reads as an ordinary user (card 128A) and a `.private` folder is open only to a reader it names."""
+        if reader is None:
+            return User(self.name, "", self.roots, self.adult, upload=False, admin=False, read_only=True, notes=False)
+        if ALL_ROOTS in self.roots:
+            roots = reader.roots
+        elif ALL_ROOTS in reader.roots:
+            roots = self.roots
+        else:
+            roots = tuple(r for r in self.roots if r in reader.roots)
+        return User(reader.name, "", roots, self.adult and reader.adult, upload=False, admin=False, read_only=True, notes=False)
 
 
 @dataclass(frozen=True)
@@ -148,7 +160,7 @@ _GLOBAL_KEYS = {"exclude", "extensions", "display_strip", "adult_marker", "priva
 MAX_ARTIST_LEVEL = 5
 _ROOT_KEYS = {"name", "path", "notes", "subsonic", "artist_level"}
 _USER_KEYS = {"name", "password_hash", "roots", "adult", "upload", "admin", "notes"}
-_SERVER_USER_KEYS = {"name", "roots", "adult", "video"}      # never upload, admin or notes: a server user cannot have them
+_SERVER_USER_KEYS = {"name", "roots", "adult", "video", "trusted"}      # never upload, admin or notes: a server user cannot have them
 _CAST_DEVICE_KEYS = {"name", "address", "kind", "users"}
 CAST_KINDS = ("cast",)
 _CAST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}")
@@ -306,7 +318,8 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
         if name in users or name in server_users:
             raise ConfigError("server user %r has the same name as another user" % name)
         where = "server user %r" % name
-        server_users[name] = ServerUser(name, _allowed_roots(s, roots, where), _flag(s, "adult", False, where), _flag(s, "video", False, where))
+        server_users[name] = ServerUser(name, _allowed_roots(s, roots, where), _flag(s, "adult", False, where), _flag(s, "video", False, where),
+                                        _flag(s, "trusted", False, where))
 
     cast_devices = []
     for s in data.get("cast_devices", []):

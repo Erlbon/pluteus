@@ -107,12 +107,15 @@ class AdminModel:
                 raise EditError("the last user cannot be removed (nobody could log in afterwards)")
             return useredit.remove_user(self.path, name)
 
-    # ---- server users: other pluteus servers that read from this one (rights of an existing one are edited in the file) ----------
-    def add_server_user(self, name: str, roots=(), adult: bool = False, video: bool = False) -> Config:
+    # ---- server users: other pluteus servers that read from this one (only the "trusted" mark of an existing one is edited here; its rights are edited in the file) ----------
+    def add_server_user(self, name: str, roots=(), adult: bool = False, video: bool = False, trusted: bool = False) -> Config:
         name = name.strip()
         if not name:
             raise EditError("the server user needs a name")
-        return useredit.add_server_user(self.path, name, tuple(roots), adult, video)
+        return useredit.add_server_user(self.path, name, tuple(roots), adult, video, trusted)
+
+    def set_server_user_trusted(self, name: str, trusted: bool) -> Config:
+        return useredit.set_server_user_trusted(self.path, name, trusted)
 
     def remove_server_user(self, name: str) -> Config:
         return useredit.remove_server_user(self.path, name)

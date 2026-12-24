@@ -166,13 +166,15 @@ roots = ["books"]           # only these libraries
 # admin = true              # can use the admin page, and sees all private folders
 
 # SERVER USERS. A server user is another Pluteus server that can read this one (linked libraries, not finished yet). It has no password and cannot
-# sign in. Add and remove server users on the Users tab of the admin page. To change the rights of one, change them here.
+# sign in. Add and remove server users on the Users tab of the admin page. To change the rights of one, change them here (the trusted mark can also be changed there).
 # "Make an invite" on the Users tab makes the key. Paste the invite on the other server, under Linked servers.
 # [[server_users]]
 # name = "phone"
 # roots = ["books"]         # the libraries it can read. ["*"] = all, also new ones. No list = none.
 # adult = false             # true: it also gets the folders with the .adult marker
 # video = false             # true: it also gets video files
+# trusted = false           # true: one of your own servers. It may say which of this server's users is reading, and reads as that user, limited by the rights above.
+#                           # The other server must tick "tell it who is reading" for the link too. Leave it off for a friend's server.
 
 # A TV OR CHROMECAST in your network. It needs cast = true above. See docs/cast.md.
 # [[cast_devices]]

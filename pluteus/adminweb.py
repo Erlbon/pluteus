@@ -27,7 +27,9 @@ FLASH = {
     "serveradded": "Server user added. It is in force now: make an invite for it.", "serverremoved": "Server user removed, with its key and invite.",
     "linked": "Linked. The two servers swapped the key between themselves; it is kept sealed here and nobody sees it.",
     "unlinked": "Removed here. To cut that server off at its own end, revoke the key there.",
-    "linkedseen": "Saved. Only the ticked users see that server's folders from the home page.", "debugon": "Debug logging is on for 15 minutes.",
+    "linkedseen": "Saved. Only the ticked users see that server's folders from the home page.",
+    "linkedtrust": "Saved. When it is ticked, this server tells that server who is reading; it counts only if that server has marked this link as its own.",
+    "servertrust": "Saved. In force now.", "debugon": "Debug logging is on for 15 minutes.",
     "debugoff": "Debug logging is off.", "debugcleared": "The debug lines are cleared.", "stopped": "That stream is stopped.",
 }
 
@@ -500,26 +502,35 @@ def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> 
         remove = _post("/users/server/remove", {"name": name}, "Remove",
                        "Remove the server user %s? Its entry in config.toml, its key and its invite are deleted. That server can no longer read from this one." % name, True)
         folders = roots_cell(s.roots) + "".join(" <span class='pl-muted'>&middot; %s</span>" % word for word, on in (("adult", s.adult), ("video", s.video)) if on)
+        own = ("<form class='pl-admin-form' method='post' action='/users/server/trusted'><input type='hidden' name='name' value='%s'>"
+               "<label class='pl-check'><input type='checkbox' name='trusted'%s> One of my own servers: it may say who is reading</label>"
+               "<button class='pl-btn pl-btn-small' type='submit'>Save</button></form>" % (escape(name), " checked" if s.trusted else ""))
         if name in link_keys:
             prefix, made, seen = link_keys[name]
             key = "<code>%s&hellip;</code> <span class='pl-muted'>made %s</span>" % (escape(prefix), escape(ago(made)))
-            rows.append([USER_ICON + escape(name), folders, key, escape(ago(seen)) if seen else "never",
+            rows.append([USER_ICON + escape(name), folders, own, key, escape(ago(seen)) if seen else "never",
                          invite + _post("/users/server/revoke", {"name": name}, "Revoke",
                                         "Revoke the key of %s? That server can no longer read from this one." % name, True) + remove])
         else:
-            rows.append([USER_ICON + escape(name), folders, "<span class='pl-muted'>no key yet</span>", "never", invite + remove])
-    table = _table(["Server user", "Folders", "Key", "Last seen", ""], rows, "No server users.", labels=True)
+            rows.append([USER_ICON + escape(name), folders, own, "<span class='pl-muted'>no key yet</span>", "never", invite + remove])
+    table = _table(["Server user", "Folders", "Own server", "Key", "Last seen", ""], rows, "No server users.", labels=True)
     add = ("<form class='pl-admin-form' method='post' action='/users/server/add'>"
            "<label class='pl-field'><span>Name of the server user (letters, digits, - and _; not the name of a user)</span>"
            "<input type='text' name='name' autocapitalize='off' required></label>%s"
            "<label class='pl-check'><input type='checkbox' name='adult'> May be sent adult folders</label>"
            "<label class='pl-check'><input type='checkbox' name='video'> May be sent video files</label>"
+           "<label class='pl-check'><input type='checkbox' name='trusted'> One of my own servers: it may say who is reading</label>"
            "<button class='pl-btn pl-btn-primary' type='submit'>Add server user</button></form>" % _roots_boxes(root_names, ()))
     note = ("<p class='pl-muted'>A server user is another Pluteus server that reads folders from this one. It has no password and cannot sign "
             "in to the site or to this page: it has only a read-only key. Only a fingerprint of a key is kept here, so a key cannot be shown "
             "again; to cut a server off, revoke its key. Adding one writes a <code>[[server_users]]</code> entry into <code>config.toml</code> "
             "and it is in force at once. To change the folders or rights of an existing server user, edit its entry in that file (or remove "
-            "it and add it again).</p><p class='pl-muted'><b>Make an invite</b> and paste it on the other server (Linked servers, below). "
+            "it and add it again).</p><p class='pl-muted'><b>One of my own servers</b> is for a server you run yourself: it may then say which "
+            "of this server's users is reading, and reads as that user, limited by what you gave this server user as well (the folders both "
+            "allow, adult only when both have it). Administrators read as ordinary users, so a folder for administrators only (<code>.private</code>) "
+            "stays closed unless the file names that user. Both servers must agree: this tick here, and the tick &ldquo;tell it who is reading&rdquo; "
+            "on the other server. Leave it off for a friend's server: it then reads as the one guest.</p>"
+            "<p class='pl-muted'><b>Make an invite</b> and paste it on the other server (Linked servers, below). "
             "It works once and for %d minutes; the two servers then swap the key themselves, so nobody copies it. A key this server user "
             "already has stops working when the new one is made.</p>" % (StateDB.LINK_INVITE_SECONDS // 60))
     return _box("Server users", table + add + note)
@@ -544,12 +555,20 @@ def _seen_by(name: str, usernames: list, seen: set) -> str:
             "<button class='pl-btn pl-btn-small' type='submit'>Save</button></form>" % (escape(name), boxes))
 
 
-def _linked_servers_box(linked: dict, usernames: list, seen: dict) -> str:
-    """The servers this one is linked to: their address, when they were linked and who sees them. The key that was swapped is never shown."""
-    rows = [[escape(name), "<code>%s</code>" % escape(address), escape(ago(made)), _seen_by(name, usernames, seen.get(name, set())),
+def _tell_who(name: str, on: bool) -> str:
+    """The tick that makes this server tell a linked server which of its users is reading, and its Save button."""
+    return ("<form class='pl-admin-form' method='post' action='/users/linked/trust'><input type='hidden' name='name' value='%s'>"
+            "<label class='pl-check'><input type='checkbox' name='trusted'%s> One of my own servers: tell it who is reading</label>"
+            "<button class='pl-btn pl-btn-small' type='submit'>Save</button></form>" % (escape(name), " checked" if on else ""))
+
+
+def _linked_servers_box(linked: dict, usernames: list, seen: dict, trusted: set) -> str:
+    """The servers this one is linked to: their address, when they were linked, who sees them and whether they are told who is reading. The key
+    that was swapped is never shown."""
+    rows = [[escape(name), "<code>%s</code>" % escape(address), escape(ago(made)), _seen_by(name, usernames, seen.get(name, set())), _tell_who(name, name in trusted),
              _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key and the reading places in its books are deleted here." % name, True)]
             for name, (address, made) in linked.items()]
-    table = _table(["Name", "Address", "Linked", "Seen by", ""], rows, "No linked servers.", labels=True)
+    table = _table(["Name", "Address", "Linked", "Seen by", "Own server", ""], rows, "No linked servers.", labels=True)
     paste = ("<form class='pl-admin-form' method='post' action='/users/linked'>"
              "<label class='pl-field'><span>Invite (starts with pluteus-link:)</span><input type='text' name='invite' autocomplete='off' required></label>"
              "<label class='pl-field'><span>Name here (the other server's host name if you leave it empty)</span>"
@@ -558,14 +577,18 @@ def _linked_servers_box(linked: dict, usernames: list, seen: dict) -> str:
     note = ("<p class='pl-muted'>A linked server is another Pluteus server whose folders this one can show. The key it gave this server is kept "
             "sealed (with the key in <code>relay.key</code> in the data folder, or <code>relay_key</code>: keep it with your backups) and is "
             "never shown. Tick under <b>Seen by</b> who may open that server's folders from the home page: nobody can until you do, and "
-            "anyone not ticked gets &ldquo;not found&rdquo;. Everyone who is ticked will read as one guest of that server.</p>")
+            "anyone not ticked gets &ldquo;not found&rdquo;. Everyone who is ticked reads as one guest of that server, unless the link is "
+            "one of your own: tick <b>Own server</b> to tell it which of this server's users is reading. That server must have marked the "
+            "link as its own too (on its Users page); until it has, its pages here say so and show nothing. Each user then reads there "
+            "as the user of the same name: that user must exist there, and only what both the link and that user may open is shown. "
+            "Someone who signed in nowhere (<code>anonymous_user</code>) is never named. Linking again with a new invite starts with the tick off.</p>")
     return _box("Linked servers", table + paste + note)
 
 
 def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = "", error: str = "",
                can_edit: bool = True, keys: dict | None = None, new_key: tuple | None = None,
                address: str = "", server_users: dict | None = None, link_keys: dict | None = None,
-               invite: tuple | None = None, linked: dict | None = None, linked_seen: dict | None = None) -> str:
+               invite: tuple | None = None, linked: dict | None = None, linked_seen: dict | None = None, linked_trusted: set | None = None) -> str:
     if not can_edit:
         return page(ctx, "Users", "users", "<p>This server was started without a configuration file, so users cannot be "
                     "changed here.</p>", flash, error)
@@ -601,4 +624,4 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
     shown = (_new_key_box(new_key, address) if new_key else "") + (_new_invite_box(*invite) if invite else "")
     return page(ctx, "Users", "users", shown + _box("Users", table + note) + _box("Add a user", add)
                 + _server_users_box(server_users or {}, link_keys or {}, root_names)
-                + _linked_servers_box(linked or {}, [u.name for u in users], linked_seen or {}), flash, error)
+                + _linked_servers_box(linked or {}, [u.name for u in users], linked_seen or {}, linked_trusted or set()), flash, error)

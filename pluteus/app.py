@@ -1909,7 +1909,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         Route("/settings", settings, methods=["GET", "POST"]),
         *library_routes(cfg=cfg, lib=lib, urls=urls, meta=meta, state=state, guarded=guarded, ctx_for=ctx_for, may_edit_notes=may_edit_notes,
                         note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn),
-        *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], answer=answer,
+        *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], users=lambda: auth.users, answer=answer,
                      make_thumb_in_turn=make_thumb_in_turn, guesses=FailureLimiter(max_per_ip=5), client_ip=limiter_ip),
         *linked_site,
         Route("/shell", shell),

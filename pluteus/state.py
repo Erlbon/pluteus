@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS linkinvites (username TEXT PRIMARY KEY, code_hash TEX
 CREATE TABLE IF NOT EXISTS linkedservers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkedseen (name TEXT NOT NULL, username TEXT NOT NULL, PRIMARY KEY (name, username));
+CREATE TABLE IF NOT EXISTS linkedtrust (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS linkedprogress (
     username TEXT NOT NULL, name TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, adult INTEGER NOT NULL, pages INTEGER NOT NULL,
     locator TEXT NOT NULL DEFAULT '', percent REAL NOT NULL DEFAULT 0, updated REAL NOT NULL DEFAULT 0, dismissed REAL NOT NULL DEFAULT 0,
@@ -375,7 +376,11 @@ class StateDB:
 
     # ---- linked servers: the other pluteus servers this one reads from. The key is sealed by the caller (vault.py); this only stores it ----
     def linked_put(self, name: str, address: str, blob: bytes, key_id: str, now=None) -> None:
-        self._write("INSERT OR REPLACE INTO linkedservers VALUES (?,?,?,?,?)", (name, address, blob, key_id, time.time() if now is None else now))
+        """Link, or link again under the same name (a new key and address). Naming the readers (linked_trust_set) starts off: it was switched on for the
+        server that was there before, and the tick is given again for the one that is there now."""
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO linkedservers VALUES (?,?,?,?,?)", (name, address, blob, key_id, time.time() if now is None else now))
+            self._db.execute("DELETE FROM linkedtrust WHERE name=?", (name,))
 
     def linked_list(self) -> dict:
         """{name: (address, when it was linked)}."""
@@ -389,8 +394,16 @@ class StateDB:
     def linked_delete(self, name: str) -> int:
         with self._lock, self._db:
             self._db.execute("DELETE FROM linkedseen WHERE name=?", (name,))
+            self._db.execute("DELETE FROM linkedtrust WHERE name=?", (name,))
             self._db.execute("DELETE FROM linkedprogress WHERE name=?", (name,))
             return self._db.execute("DELETE FROM linkedservers WHERE name=?", (name,)).rowcount
+
+    def linked_trust_set(self, name: str, trusted: bool) -> None:
+        """Whether this server tells the linked server `name` who is reading (card 126A). Off until switched on; a row means on."""
+        self._write("INSERT OR IGNORE INTO linkedtrust VALUES (?)" if trusted else "DELETE FROM linkedtrust WHERE name=?", (name,))
+
+    def linked_trusted(self) -> set:
+        return {r[0] for r in self._all("SELECT name FROM linkedtrust")}
 
     EVERYONE = ":everyone"          # in linkedseen.username: a user name has no colon (config.py), so it cannot be one
 

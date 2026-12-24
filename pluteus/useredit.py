@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from dataclasses import replace
 
 from .config import ConfigError, Config, ServerUser, check_config_paths, parse_config, resolve_relative_paths
 
@@ -152,7 +153,7 @@ def _append_block(lines: list, nl: str, block: list) -> str:
     return _join(lines + ([""] if lines else []) + block, nl, True)
 
 
-def add_server_user_text(text: str, name: str, roots=(), adult: bool = False, video: bool = False) -> str:
+def add_server_user_text(text: str, name: str, roots=(), adult: bool = False, video: bool = False, trusted: bool = False) -> str:
     lines, nl, _ = _parse(text)
     if any(b["name"] == name for b in _user_blocks(lines, "server_users")):
         raise EditError("server user %r already exists" % name)
@@ -163,7 +164,16 @@ def add_server_user_text(text: str, name: str, roots=(), adult: bool = False, vi
         block.append("adult = true")
     if video:
         block.append("video = true")
+    if trusted:
+        block.append("trusted = true")
     return _append_block(lines, nl, block)
+
+
+def set_server_user_trusted_text(text: str, name: str, trusted: bool) -> str:
+    lines, nl, trailing = _parse(text)
+    b = _find(lines, name, "server_users")
+    body = _set_key(lines[b["start"] + 1:b["end"]], "trusted", "trusted = true" if trusted else None)       # off by default, so only "on" is written
+    return _join(lines[:b["start"] + 1] + body + lines[b["end"]:], nl, trailing)
 
 
 def set_user_text(text: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None) -> str:
@@ -311,10 +321,20 @@ def remove_user(path: str, name: str) -> Config:
         return apply_edit(path, new, lambda c: name not in c.users)
 
 
-def add_server_user(path: str, name: str, roots=(), adult: bool = False, video: bool = False) -> Config:
+def add_server_user(path: str, name: str, roots=(), adult: bool = False, video: bool = False, trusted: bool = False) -> Config:
     with EDIT_LOCK:
-        new = add_server_user_text(read_config_text(path), name, tuple(roots), adult, video)
-        return apply_edit(path, new, lambda c: c.server_users.get(name) == ServerUser(name, tuple(roots), adult, video))
+        new = add_server_user_text(read_config_text(path), name, tuple(roots), adult, video, trusted)
+        return apply_edit(path, new, lambda c: c.server_users.get(name) == ServerUser(name, tuple(roots), adult, video, trusted))
+
+
+def set_server_user_trusted(path: str, name: str, trusted: bool) -> Config:
+    with EDIT_LOCK:
+        text = read_config_text(path)
+        before = validate(text).server_users.get(name)
+        if before is None:
+            raise EditError("no server user named %r" % name)
+        new = set_server_user_trusted_text(text, name, trusted)
+        return apply_edit(path, new, lambda c: c.server_users.get(name) == replace(before, trusted=trusted))
 
 
 def remove_server_user(path: str, name: str) -> Config:
