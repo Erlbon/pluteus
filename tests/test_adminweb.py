@@ -65,7 +65,7 @@ def test_a_server_user_needs_no_password_and_is_never_one_of_the_users():
     data = conf()
     data["server_users"] = [{"name": "phone"}]
     cfg = parse_config(data, check_roots=False)
-    assert cfg.server_users == ("phone",) and "phone" not in cfg.users
+    assert list(cfg.server_users) == ["phone"] and "phone" not in cfg.users
     data["server_users"] = [{"name": "u"}]
     with pytest.raises(ConfigError, match="same name"):
         parse_config(data, check_roots=False)

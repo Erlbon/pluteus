@@ -18,7 +18,11 @@ protected like a password file.
 
 **A server user's key** (linked libraries, in progress) is different: only its SHA-256 and its first eight characters are stored, so `state.sqlite3`
 and its copies hold nothing that can be used as a key. A server user (`[[server_users]]`) is not a user: it has no password, never appears in
-`users`, and its key is not accepted as a login on the site, WebDAV, the admin page or in a `/k/` address.
+`users`, and its key is not accepted as a login on the site, WebDAV, the admin page or in a `/k/` address. The key opens `/link/v1` and
+nothing else, sent as `Authorization: Bearer ...`; that address answers to no other login. It only reads: libraries named for that server user
+in `config.toml`, never an upload folder, notes or the admin page; `.adult` folders only when it has `adult = true` (and then marked as adult in
+what it is sent), `.private` folders stay closed unless the file names the server user, and video only with `video = true`. A key made again or revoked on the admin page, or
+a server user taken out of the file, stops working at once.
 
 **The shared anonymous login** (`anonymous_user`) is one user for everyone without a login: reading positions, shelves and bookmarks made
 through it are shared by all who use it. Its settings cannot be changed through the site.

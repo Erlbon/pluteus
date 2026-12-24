@@ -58,6 +58,69 @@ def file_etag(info) -> str:
     return '"%s"' % hashlib.md5(("%s-%s" % (info.size, info.mtime)).encode(), usedforsecurity=False).hexdigest()
 
 
+def file_handlers(*, cfg, lib, meta, make_thumb_in_turn) -> tuple:
+    """(one page of a comic, a book's thumbnail, a file's download) as plain `(request, user)` answers. The web routes below wrap them in their
+    login; the link API (linkapi.py) wraps the same ones in a server user's key, so another pluteus server gets exactly what a reader app would."""
+    async def cbz_page(request: Request, user):
+        """One page of a comic, read straight out of the archive. 0-based: ?page=0 is the first page."""
+        root = request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        try:
+            number = int(request.query_params.get("page", "0"))
+        except ValueError:
+            raise PathError("page must be a number")
+        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
+        if kinds.kind_of(info.name) != "comic":
+            raise NotFound("not a comic archive")
+        external = root != UPLOADS_ROOT
+        try:
+            pages = await run_in_threadpool(meta.pages_for, info, external)
+            if not 0 <= number < len(pages):
+                raise NotFound("no such page")
+            etag = '"%s"' % hashlib.md5(("%s-%s-%d" % (info.size, info.mtime, number)).encode(),
+                                        usedforsecurity=False).hexdigest()
+            headers = {"ETag": etag, "Cache-Control": "private, max-age=86400"}     # a page never changes
+            if not_modified(request, etag):
+                return Response(status_code=304, headers=headers)
+            data = await run_in_threadpool(cbz.read_page, info.path, pages[number], cbz.MAX_PAGE_BYTES, external)
+        except CbzError as e:
+            return PlainTextResponse("Cannot read this page (%s)" % e, 422)
+        return Response(data, media_type=cbz.mime_for(pages[number]), headers=headers)
+
+    async def thumb(request: Request, user):
+        """A small JPEG of a book's cover (?w= the width in pixels), for the OPDS feeds."""
+        if not cfg.thumbnails:
+            raise NotFound("thumbnails are switched off")
+        root = request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
+        width = thumbs.clamp_width(request.query_params.get("w", ""))
+        etag = '"%s"' % hashlib.sha1(("%s|%s|%d" % (info.size, info.mtime, width)).encode()).hexdigest()[:20]
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
+        if not_modified(request, etag):                         # before any picture is read: the client already has this one
+            return Response(status_code=304, headers=headers)
+        found = await make_thumb_in_turn(info, root, width)
+        if found is None:
+            raise NotFound("no cover")
+        data, mime = found
+        return Response(data, media_type=mime, headers=headers)
+
+    async def download(request: Request, user):
+        root = request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
+        # Always a download, never displayed in our origin: unknown and active types (html, svg, ...) cannot run here.
+        # A script or a stylesheet is sent as plain bytes: "attachment" does not stop a page from naming this address in a <script src>,
+        # and the page policy allows scripts from our own origin, so an uploaded .js must never be served AS a script.
+        mime = "application/octet-stream" if (info.mime or "").split(";")[0].strip().lower() in _ACTIVE_TYPES else info.mime
+        etag = file_etag(info)
+        if not_modified(request, etag) and "range" not in request.headers:
+            return Response(status_code=304, headers={"ETag": etag})
+        return FileResponse(info.path, media_type=mime, filename=info.name, headers={"ETag": etag})
+
+    return cbz_page, thumb, download
+
+
 def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_notes, note_candidate, about_url, make_thumb_in_turn) -> list:
     @guarded("web")
     async def browse(request: Request, user):
@@ -495,66 +558,7 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
         except ziputil.ZipError as e:
             return PlainTextResponse(str(e).capitalize() + ".", 422)
 
-    @guarded("media")
-    async def cbz_page(request: Request, user):
-        """One page of a comic, read straight out of the archive. 0-based: ?page=0 is the first page."""
-        root = request.path_params["root"]
-        parts = _parts(request.path_params["path"])
-        try:
-            number = int(request.query_params.get("page", "0"))
-        except ValueError:
-            raise PathError("page must be a number")
-        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
-        if kinds.kind_of(info.name) != "comic":
-            raise NotFound("not a comic archive")
-        external = root != UPLOADS_ROOT
-        try:
-            pages = await run_in_threadpool(meta.pages_for, info, external)
-            if not 0 <= number < len(pages):
-                raise NotFound("no such page")
-            etag = '"%s"' % hashlib.md5(("%s-%s-%d" % (info.size, info.mtime, number)).encode(),
-                                        usedforsecurity=False).hexdigest()
-            headers = {"ETag": etag, "Cache-Control": "private, max-age=86400"}     # a page never changes
-            if not_modified(request, etag):
-                return Response(status_code=304, headers=headers)
-            data = await run_in_threadpool(cbz.read_page, info.path, pages[number], cbz.MAX_PAGE_BYTES, external)
-        except CbzError as e:
-            return PlainTextResponse("Cannot read this page (%s)" % e, 422)
-        return Response(data, media_type=cbz.mime_for(pages[number]), headers=headers)
-
-    @guarded("media")
-    async def thumb(request: Request, user):
-        """A small JPEG of a book's cover (?w= the width in pixels), for the OPDS feeds."""
-        if not cfg.thumbnails:
-            raise NotFound("thumbnails are switched off")
-        root = request.path_params["root"]
-        parts = _parts(request.path_params["path"])
-        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
-        width = thumbs.clamp_width(request.query_params.get("w", ""))
-        etag = '"%s"' % hashlib.sha1(("%s|%s|%d" % (info.size, info.mtime, width)).encode()).hexdigest()[:20]
-        headers = {"ETag": etag, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
-        if not_modified(request, etag):                         # before any picture is read: the client already has this one
-            return Response(status_code=304, headers=headers)
-        found = await make_thumb_in_turn(info, root, width)
-        if found is None:
-            raise NotFound("no cover")
-        data, mime = found
-        return Response(data, media_type=mime, headers=headers)
-
-    @guarded("basic")
-    async def download(request: Request, user):
-        root = request.path_params["root"]
-        parts = _parts(request.path_params["path"])
-        info = await run_in_threadpool(lib.file_info, user, root, parts, cfg.show_all_files)
-        # Always a download, never displayed in our origin: unknown and active types (html, svg, ...) cannot run here.
-        # A script or a stylesheet is sent as plain bytes: "attachment" does not stop a page from naming this address in a <script src>,
-        # and the page policy allows scripts from our own origin, so an uploaded .js must never be served AS a script.
-        mime = "application/octet-stream" if (info.mime or "").split(";")[0].strip().lower() in _ACTIVE_TYPES else info.mime
-        etag = file_etag(info)
-        if not_modified(request, etag) and "range" not in request.headers:
-            return Response(status_code=304, headers={"ETag": etag})
-        return FileResponse(info.path, media_type=mime, filename=info.name, headers={"ETag": etag})
-
+    cbz_page, thumb, download = file_handlers(cfg=cfg, lib=lib, meta=meta, make_thumb_in_turn=make_thumb_in_turn)
     return [
         Route("/browse/{root}", browse),
         Route("/browse/{root}/{path:path}", browse),
@@ -564,7 +568,7 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
         Route("/cover/{root}/{path:path}", cover),
         Route("/subs/{root}/{path:path}", subs),
         Route("/zip/{root}/{path:path}", zip_entry),
-        Route("/cbz/{root}/{path:path}", cbz_page),
-        Route("/thumb/{root}/{path:path}", thumb),
-        Route("/dl/{root}/{path:path}", download),
+        Route("/cbz/{root}/{path:path}", guarded("media")(cbz_page)),
+        Route("/thumb/{root}/{path:path}", guarded("media")(thumb)),
+        Route("/dl/{root}/{path:path}", guarded("basic")(download)),
     ]

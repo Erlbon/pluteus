@@ -166,8 +166,12 @@ roots = ["books"]           # only these roots; ["*"] = every root; no list = no
 
 # A server user is another Pluteus server that may read this one (linked libraries, in progress). It has no password and can never sign in
 # on the site or the admin page: it only gets a read-only key, shown on the admin page's Users tab as a row you can revoke.
+# It reads through /link/v1 and sees only your own libraries, as far as you allow here. There is no upload, admin or notes for it.
 # [[server_users]]
 # name = "phone"
+# roots = ["books"]         # the libraries it may open; no list = none. ["*"] = every library, also ones added later
+# adult = false             # true: it is sent folders marked .adult (marked as adult in what it is sent)
+# video = false             # true: it is sent video files too. Off unless you switch it on: a film does not suit a link
 
 # A TV or Chromecast on your network (docs/cast.md). Needs cast = true above. Listed by address: discovery does not pass through Docker Desktop on Windows.
 # [[cast_devices]]
