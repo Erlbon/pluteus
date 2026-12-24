@@ -44,6 +44,7 @@ from .config import MIME_TYPES, UPLOADS_ROOT, Config
 from .fs import Library, NotFound, PathError, Unavailable, clamp_time, longpath
 from .libraryroutes import _page_number, _parts, library_routes, not_modified
 from .linkapi import link_routes
+from .linkedroutes import linked_routes
 from .logingate import LoginGate
 from .meta import MetaCache, MetaService
 from .ratelimit import FailureLimiter
@@ -803,7 +804,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         read_next = await run_in_threadpool(shelf_items, user, "next")
         favourites = await run_in_threadpool(shelf_items, user, "favourite")
         stations = await run_in_threadpool(station_shortcuts, user)
-        return HTMLResponse(web.roots_page(lib.roots_for(user), ctx_for(user), recent, read_next, favourites, stations))
+        linked = await run_in_threadpool(linked_card, user)
+        return HTMLResponse(web.roots_page(lib.roots_for(user), ctx_for(user), recent, read_next, favourites, stations, linked))
 
     @guarded("api")
     async def shelf(request: Request, user):
@@ -1260,6 +1262,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         if not link_vault_cell:
             link_vault_cell.append(vault.Vault(vault.load_master(cfg.relay_key, cfg.data_dir)[0]))
         return link_vault_cell[0]
+
+    linked_site, linked_card = linked_routes(cfg=cfg, state=state, link_vault=link_vault, guarded=guarded, ctx_for=ctx_for, urls=urls)
 
     def stored_stream(user_name: str, name: str) -> tuple:
         """(entry, '') for the user's own stored stream `name`, or (None, a sentence saying why not). '' for a station that needs none."""
@@ -1913,6 +1917,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                         note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn),
         *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], answer=answer,
                      make_thumb_in_turn=make_thumb_in_turn, guesses=FailureLimiter(max_per_ip=5), client_ip=limiter_ip),
+        *linked_site,
         Route("/shell", shell),
         Route("/relay/{root}/{path:path}", relay_stream),
         Route("/relay-piece/{token}", relay_piece),

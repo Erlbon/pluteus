@@ -15,7 +15,7 @@ logins of Subsonic apps and KOReader cannot be checked against a hash.
 
 Protect `data_dir` like a password file.
 
-## Server users and their keys (linked libraries, in progress)
+## Server users and their keys (linked libraries)
 
 Only the SHA-256 of a server user's key and its first eight characters are stored, so `state.sqlite3` and its copies hold nothing that can be used as a key.
 
@@ -46,6 +46,13 @@ first time a server is linked: keep it with your backups.
 
 A call to a linked server uses a private address (a home network, Tailscale) as it is. A public address is used only over https with its certificate checked. A redirect
 is never followed.
+
+### Showing a linked server's folders
+
+- A linked server shows only to the users ticked for it (or Everyone) on the admin Users tab. Anyone else gets "not found", also by direct address. Nobody is ticked at first.
+- Everyone who sees it reads as one guest of the other server. So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
+- The other server's answers are not trusted. File names, book details and page counts are checked on the way in. A download is passed through with only a few of its headers taken, in a fixed form. Its type is always `application/octet-stream`, the file name is made here, and `X-Content-Type-Options: nosniff` is added. A cover or a comic page keeps its type only if it is a plain picture type.
+- Of the browser's request headers only `Range`, `If-Range` and `If-None-Match` go on. The key goes only to the address the administrator linked.
 
 ## The shared anonymous login
 

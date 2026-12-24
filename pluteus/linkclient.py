@@ -4,7 +4,8 @@ An invite is what the sharing server's admin page shows once: `pluteus-link:<add
 only rule is the owner's (card 107B): a private address (a home network, Tailscale ...) is used as it is, plain http included; a public
 address only over https, with the certificate checked against the name. A redirect is never followed.
 
-send() is the one place that opens a connection, so the tests of two servers in one process replace just that function.
+send() (a small JSON answer) and stream() (a file, read piece by piece) are the two places that open a connection, so the tests of two servers
+in one process replace just those two functions.
 """
 from __future__ import annotations
 
@@ -14,11 +15,14 @@ import json
 import re
 import socket
 import ssl
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 PREFIX = "pluteus-link:"
 TIMEOUT = 10.0
-MAX_ANSWER = 65536
+MAX_ANSWER = 4 * 1024 * 1024        # a folder page of 200 books with their details is well over 64 KB
+CHUNK = 64 * 1024
 _CODE = re.compile(r"[A-Za-z0-9_-]{8,100}")
 
 
@@ -66,29 +70,74 @@ def check_address(address: str) -> tuple:
     return scheme, host, port, parts.path.rstrip("/")
 
 
+def _connect(address: str) -> tuple:
+    """(connection, host, path in front of /link/v1) for a linked server's address; nothing is sent yet."""
+    scheme, host, port, base = check_address(address)
+    if scheme == "https":
+        return http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=ssl.create_default_context()), host, base
+    return http.client.HTTPConnection(host, port, timeout=TIMEOUT), host, base
+
+
+def _unreachable(error: Exception, host: str) -> LinkError:
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return LinkError("The certificate of %s is not valid for that name, so it is not trusted." % host)
+    return LinkError("%s cannot be reached (%s)." % (host, error.__class__.__name__))
+
+
 def send(address: str, method: str, path: str, key: str = "", body: dict | None = None) -> tuple:
     """(status, body bytes) of one call to the server at `address`. Raises LinkError when it cannot be made."""
-    scheme, host, port, base = check_address(address)
+    connection, host, base = _connect(address)
     headers = {"Accept": "application/json", "User-Agent": "pluteus-link/1"}
     if key:
         headers["Authorization"] = "Bearer " + key
     data = json.dumps(body).encode("utf-8") if body is not None else None
     if data is not None:
         headers["Content-Type"] = "application/json"
-    if scheme == "https":
-        connection = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=ssl.create_default_context())
-    else:
-        connection = http.client.HTTPConnection(host, port, timeout=TIMEOUT)
     try:
         connection.request(method, base + path, body=data, headers=headers)
         response = connection.getresponse()
-        return response.status, response.read(MAX_ANSWER)
-    except ssl.SSLCertVerificationError:
-        raise LinkError("The certificate of %s is not valid for that name, so it is not trusted." % host)
+        answer = response.read(MAX_ANSWER + 1)
     except (OSError, http.client.HTTPException) as e:
-        raise LinkError("%s cannot be reached (%s)." % (host, e.__class__.__name__))
+        raise _unreachable(e, host)
     finally:
         connection.close()
+    if len(answer) > MAX_ANSWER:                                # cut-off JSON would only fail later and say nothing
+        raise LinkError("%s sent an answer that is too large." % host)
+    return response.status, answer
+
+
+@dataclass
+class Stream:
+    """An answer whose body is read piece by piece (a file passing through): its status, its headers (names in lower case), the body as an
+    iterator of bytes, and close(), which ends the call whether or not the body was read."""
+    status: int
+    headers: dict
+    body: Iterator[bytes]
+    close: Callable[[], None]
+
+
+def stream(address: str, path: str, key: str, headers: dict | None = None) -> Stream:
+    """A GET to the linked server with the body left unread. `headers` are sent as they are (the caller picks which). Raises LinkError."""
+    connection, host, base = _connect(address)
+    sent = {"Authorization": "Bearer " + key, "User-Agent": "pluteus-link/1", "Accept-Encoding": "identity", **(headers or {})}
+    try:
+        connection.request("GET", base + path, headers=sent)
+        response = connection.getresponse()
+    except (OSError, http.client.HTTPException) as e:
+        connection.close()
+        raise _unreachable(e, host)
+
+    def pieces():
+        try:
+            piece = response.read(CHUNK)
+            while piece:
+                yield piece
+                piece = response.read(CHUNK)
+        except (OSError, http.client.HTTPException):
+            return                                              # the other end dropped: the file ends short, which the client sees
+        finally:
+            connection.close()
+    return Stream(response.status, {k.lower(): v for k, v in response.getheaders()}, pieces(), connection.close)
 
 
 def accept(address: str, code: str) -> str:

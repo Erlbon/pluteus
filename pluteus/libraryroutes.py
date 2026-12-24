@@ -36,6 +36,13 @@ def _parts(path: str) -> tuple:
     return tuple(path.split("/")) if path else ()
 
 
+def attachment(name: str) -> str:
+    """Content-Disposition for a download of something named by an archive or another server: a safe local name, never the given one."""
+    safe = uploads.sanitize_name(name) or "file"
+    ascii_name = safe.encode("ascii", "replace").decode("ascii").replace("?", "_").replace('"', "_")
+    return 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (ascii_name, quote(safe))
+
+
 def _page_number(request: Request) -> int:
     try:
         return int(request.query_params.get("page", "1"))
@@ -507,12 +514,6 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
         if not_modified(request, etag):
             return Response(status_code=304, headers=headers)
         return Response(data, media_type=mime, headers=headers)
-
-    def attachment(name: str) -> str:
-        """Content-Disposition for a download of something named by an archive: a safe local name, never the entry's own."""
-        safe = uploads.sanitize_name(name) or "file"
-        ascii_name = safe.encode("ascii", "replace").decode("ascii").replace("?", "_").replace('"', "_")
-        return 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (ascii_name, quote(safe))
 
     @guarded("web")
     async def zip_entry(request: Request, user):

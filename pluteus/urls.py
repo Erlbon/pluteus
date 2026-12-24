@@ -128,6 +128,37 @@ class Urls:
     def settings(self) -> str:
         return self.base + "/settings"
 
+    def linked(self, server: str) -> str:
+        """The page of a linked server (another Pluteus whose folders this one shows): its libraries."""
+        return "%s/linked/%s" % (self.base, quote(server, safe=""))
+
+
+class LinkedUrls(Urls):
+    """The addresses of one linked server's folders on this site (/linked/<server>/...), so the ordinary folder page and readers can be drawn
+    for them. `pages` holds the page count of the comics on the page being drawn: the other server tells it only in a listing, so the reader
+    link carries it."""
+
+    def __init__(self, base_path: str, server: str, pages: dict | None = None):
+        super().__init__(base_path)
+        self.server = server
+        self.pages = pages or {}
+
+    def _build(self, kind: str, root: str | None = None, parts=()) -> str:
+        return self.linked(self.server) + super()._build(kind, root, parts)[len(self.base):]
+
+    def read(self, root: str, parts) -> str:
+        count = self.pages.get(tuple(parts))
+        return self._build("read", root, parts) + ("?pages=%d" % count if count else "")
+
+    def view(self, root: str, parts) -> str:
+        return self.download(root, parts)               # only an EPUB or a comic opens; any other file downloads
+
+    def cbz(self, root: str, parts, tail: str = "") -> str:
+        return self._build("cbz", root, parts) + ("/" + tail if tail else "")
+
+    def api(self, kind: str, root: str, parts) -> str:
+        return "%s/api/%s" % (self.linked(self.server), "/".join(quote(s, safe="") for s in (kind, root, *parts)))
+
 
 def with_page(href: str, page: int) -> str:
     return href if page <= 1 else "%s?page=%d" % (href, page)

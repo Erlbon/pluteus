@@ -1,0 +1,358 @@
+"""A linked server's folders on this site (docs/ROADMAP.md, item 7, step 4).
+
+Another Pluteus server does the work: every page and file comes through its /link/v1 API (linkapi.py) with the key kept sealed here, and this
+server never reads that server's files. The pages are the ordinary folder page and readers, drawn from /linked/<server>/... addresses
+(urls.LinkedUrls).
+
+  /linked/<server>                          the libraries the other server shares
+  /linked/<server>/browse/<library>/...     a folder page (the other server lists it; a page asks live)
+  /linked/<server>/read/<library>/<file>    an EPUB or a comic in the readers (a comic carries its page count: ?pages=N)
+  /linked/<server>/dl|cbz|thumb/...         the file, a comic's page or a cover, passed through piece by piece
+  /linked/<server>/api/...                  answers "nothing saved": the readers' place is not kept for a linked book yet
+
+Who sees a server is ticked on the admin Users tab (state.linked_seen_set); anyone else gets "not found", also by direct address. Everyone
+reads as one guest on the other server, so the 18+ rule is kept here as well: a user without the adult right never gets an entry or a folder
+the other server marks `adult`, and a file is passed through only when its folder is not.
+
+What this server last saw of each linked server (when it last answered, since when it has not) is kept in memory only and shown on the home
+page without a call; a page of the server asks again, and says in words when it cannot be reached.
+"""
+from __future__ import annotations
+
+import dataclasses
+import functools
+import hashlib
+import json
+import os
+import re
+import time
+from urllib.parse import quote, urlencode
+
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.routing import Route
+
+from . import kinds, linkclient, vault, web
+from .fs import Entry, NotFound, PathError, check_segment, clamp_time
+from .libraryroutes import _page_number, _parts, attachment
+from .linkclient import LinkError
+from .urls import LinkedUrls
+
+FORWARD = ("range", "if-range", "if-none-match")                      # the only request headers passed on to the other server
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp"}
+ETAG = re.compile(r'(?:W/)?"[^"\r\n]{1,100}"')
+CONTENT_RANGE = re.compile(r"bytes (?:\d+-\d+|\*)/(?:\d+|\*)")
+ONE_DAY = re.compile(r"private, max-age=\d{1,9}")
+ADULT_KEPT = 60                  # seconds a folder's adult mark is remembered, so a page of covers does not ask for it once per cover
+
+
+class Problem(Exception):
+    """Why a linked server's answer cannot be shown, in words, and the status to answer with."""
+    def __init__(self, text, status: int = 502):
+        super().__init__(str(text))
+        self.text, self.status = str(text), status
+
+
+def _clock(when: float) -> str:
+    t = time.localtime(when)
+    return time.strftime("%H:%M" if time.strftime("%Y%m%d", t) == time.strftime("%Y%m%d") else "%d %b %H:%M", t)
+
+
+def _api_path(kind: str, root: str, parts, query: str = "") -> str:
+    return "/link/v1/%s/%s%s" % (kind, "/".join(quote(s, safe="") for s in (root, *parts)), "?" + query if query else "")
+
+
+def _json(status: int, body: bytes, name: str, path: str) -> dict:
+    """The JSON object a call answered, or the reason it did not."""
+    if status == 401:
+        raise Problem("The key for %s was revoked at the other end. Ask for a new invite." % name)
+    if status == 404:
+        if path == "/link/v1":
+            raise Problem("%s does not answer as a Pluteus link server of this version: it runs another version of Pluteus." % name)
+        raise NotFound("not there on the linked server")
+    if status != 200:
+        raise Problem("%s answered with an error (HTTP %d)." % (name, status))
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise Problem("%s did not answer like a Pluteus link server." % name)
+    return data
+
+
+def _number(value, high: float) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= high else 0.0
+
+
+def _text(value) -> str:
+    return value.strip()[:300] if isinstance(value, str) else ""
+
+
+def _meta(meta: dict) -> dict:
+    authors = meta.get("authors")
+    return {"title": _text(meta.get("title")), "authors": [_text(a) for a in authors[:10]] if isinstance(authors, list) else [],
+            "series": _text(meta.get("series")), "series_index": _text(meta.get("series_index"))}
+
+
+def _listing(items: list, parts: tuple, may_adult: bool) -> tuple:
+    """(entries, their book details by path, comic page counts by parts, how many were left out) from a folder page of the other server.
+    Whatever arrives is checked on the way: a name that is not a plain name is dropped, and an entry marked adult is dropped for a user without the right."""
+    entries, metas, pages, dropped = [], {}, {}, 0
+    for item in items:
+        name = item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            continue
+        try:
+            check_segment(name)
+        except PathError:
+            continue
+        if item.get("adult") and not may_adult:
+            dropped += 1
+            continue
+        here = parts + (name,)
+        path = "/".join(here)
+        entries.append(Entry(name, _text(item.get("display")) or name, bool(item.get("dir")), int(_number(item.get("size"), 2 ** 60)),
+                             clamp_time(_number(item.get("mtime"), 4e9)), here, path))
+        if isinstance(item.get("meta"), dict):
+            metas[path] = _meta(item["meta"])
+        if isinstance(item.get("pages"), int) and not isinstance(item["pages"], bool) and 0 < item["pages"] <= 100000:
+            pages[here] = item["pages"]
+    return entries, metas, pages, dropped
+
+
+def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
+    """(routes, card). card(user) is [(name, what was last seen of it)] for each linked server the user sees: the home page's box, no call made."""
+    last: dict = {}              # name -> [when it last answered, when it first failed since]
+    adult_of: dict = {}          # (name, library, folder parts) -> (adult mark, until when it is kept)
+
+    def seen(name: str, answered: bool) -> None:
+        row = last.setdefault(name, [None, None])
+        if answered:
+            row[0], row[1] = time.time(), None
+        elif row[1] is None:
+            row[1] = time.time()
+
+    def since(name: str) -> str:
+        """"since 14:02, last answered 13:40": how long a server has not answered, for the words around it."""
+        answered, failed = last.get(name, (None, None))
+        return "since %s%s" % (_clock(failed), ", last answered %s" % _clock(answered) if answered else "")
+
+    def card(user) -> list:
+        def line(name: str) -> str:
+            answered, failed = last.get(name, (None, None))
+            if failed:
+                return "not reachable " + since(name)
+            return "answered %s" % _clock(answered) if answered else "not asked since this server started"
+        return [(name, line(name)) for name in state.linked_names_for(user.name)]
+
+    def target(user, name: str) -> tuple:
+        """(address, key) of a linked server this user sees. NotFound when it is not theirs to see, or not there."""
+        if name not in state.linked_names_for(user.name):
+            raise NotFound("no such linked server")
+        found = state.linked_get(name)
+        if found is None:
+            raise NotFound("no such linked server")
+        address, blob, _ = found
+        try:
+            return address, link_vault().open(blob, "linked", name)["key"]
+        except vault.VaultError as e:
+            raise Problem("The key kept for %s cannot be opened (%s). An administrator can link it again with a new invite." % (name, e), 500)
+
+    def unreachable(name: str, error: LinkError) -> Problem:
+        seen(name, False)
+        return Problem("%s Not reachable %s; tries again each time you open this page." % (error, since(name)), 503)
+
+    def ask(address: str, key: str, name: str, path: str) -> dict:
+        try:
+            status, body = linkclient.send(address, "GET", path, key)
+        except LinkError as e:
+            raise unreachable(name, e)
+        seen(name, True)
+        return _json(status, body, name, path)
+
+    def folder_is_adult(address: str, key: str, name: str, root: str, folder: tuple) -> bool:
+        """The adult mark of a folder, from the other server (a listing of one entry); kept for a minute."""
+        kept = adult_of.get((name, root, folder))
+        if kept and kept[1] > time.time():
+            return kept[0]
+        mark = bool(ask(address, key, name, _api_path("browse", root, folder, "per_page=1")).get("adult"))
+        if len(adult_of) > 500:
+            adult_of.clear()
+        adult_of[(name, root, folder)] = (mark, time.time() + ADULT_KEPT)
+        return mark
+
+    def page_ctx(user, name: str, pages: dict | None = None) -> web.Ctx:
+        return dataclasses.replace(ctx_for(user), urls=LinkedUrls(urls.base, name, pages), linked=name)
+
+    def as_page(handler):
+        """A page of a linked server: its problems are shown in words on a page of their own."""
+        @guarded("web")
+        @functools.wraps(handler)
+        async def wrapper(request: Request, user):
+            try:
+                return await handler(request, user)
+            except Problem as p:
+                name = request.path_params["server"]
+                return HTMLResponse(web.linked_page(page_ctx(user, name), name, problem=p.text), p.status)
+        return wrapper
+
+    def as_file(handler):
+        @guarded("web")
+        @functools.wraps(handler)
+        async def wrapper(request: Request, user):
+            try:
+                return await handler(request, user)
+            except Problem as p:
+                return PlainTextResponse(p.text, p.status)
+        return wrapper
+
+    @as_page
+    async def server_page(request: Request, user):
+        name = request.path_params["server"]
+
+        def libraries() -> list:
+            address, key = target(user, name)
+            found = ask(address, key, name, "/link/v1").get("libraries")
+            if not isinstance(found, list):
+                raise Problem("%s did not answer like a Pluteus link server." % name)
+            return [f["name"] for f in found if isinstance(f, dict) and isinstance(f.get("name"), str) and (user.adult or not f.get("adult"))]
+        return HTMLResponse(web.linked_page(page_ctx(user, name), name, libraries=await run_in_threadpool(libraries)))
+
+    @as_page
+    async def folder(request: Request, user):
+        name, root = request.path_params["server"], request.path_params["root"]
+        parts = _parts(request.path_params.get("path", ""))
+        for part in (root, *parts):
+            check_segment(part)
+        sort = request.query_params.get("sort", "name")
+        sort = sort if sort in ("name", "type", "size", "date") else "name"
+        desc = request.query_params.get("dir") == "desc"
+        asked = request.query_params.get("view", "")
+        asked = asked if asked in ("list", "grid") else ""
+        query = urlencode({"page": _page_number(request), "per_page": cfg.page_size, "sort": sort, **({"dir": "desc"} if desc else {})})
+
+        def fetch() -> tuple:
+            address, key = target(user, name)
+            about = ask(address, key, name, "/link/v1")
+            data = ask(address, key, name, _api_path("browse", root, parts, query))
+            return about, data
+
+        about, data = await run_in_threadpool(fetch)
+        if data.get("adult") and not user.adult:
+            raise NotFound("an adult folder")
+        try:
+            entries, metas, comic_pages, dropped = _listing(data["entries"], parts, user.adult)
+            page, count, total = int(data["page"]), int(data["pages"]), int(data["total"])
+        except (KeyError, TypeError, ValueError):
+            raise Problem("%s did not answer like a Pluteus link server." % name)
+        covers = "thumbnails" in about.get("supports", ()) if isinstance(about.get("supports"), list) else False
+        wanted = asked or (await run_in_threadpool(state.get_prefs, user.name)).get("view")
+        ctx = page_ctx(user, name, comic_pages)
+        ctx = dataclasses.replace(ctx, thumbs=covers, view="grid" if covers and wanted == "grid" else "list")
+        return HTMLResponse(web.listing_page(root, parts, entries, page, count, max(0, total - dropped), ctx, metas, sort=sort, desc=desc, view_asked=asked))
+
+    def check_adult(user, name: str, address: str, key: str, root: str, parts: tuple) -> None:
+        """A file route by direct address: for a user without the adult right, the folder the file is in must not carry the adult mark."""
+        if not user.adult and folder_is_adult(address, key, name, root, parts[:-1]):
+            raise NotFound("an adult folder")
+
+    @as_file
+    async def read(request: Request, user):
+        name, root = request.path_params["server"], request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        for part in (root, *parts):
+            check_segment(part)
+        await run_in_threadpool(lambda: check_adult(user, name, *target(user, name), root, parts))
+        ctx = page_ctx(user, name)
+        u = ctx.urls
+        title, key = os.path.splitext(parts[-1])[0], hashlib.sha1(("%s/%s/%s" % (name, root, "/".join(parts))).encode()).hexdigest()[:12]
+        if kinds.kind_of(parts[-1]) == "comic":
+            try:
+                count = int(request.query_params.get("pages", "0"))
+            except ValueError:
+                count = 0
+            if not 0 < count <= 100000:
+                return PlainTextResponse("This comic cannot be opened here (its page count is not known). You can still download it.", 422)
+            return HTMLResponse(web.comic_reader_page(ctx, title, pages_url=u.cbz(root, parts), count=count, progress_url=u.api("progress", root, parts),
+                                                      back_url=u.browse(root, parts[:-1]), key=key))
+        if parts[-1].lower().endswith(".epub"):
+            return HTMLResponse(web.epub_reader_page(ctx, title, "", book_url=u.download(root, parts), progress_url=u.api("progress", root, parts),
+                                                     back_url=u.browse(root, parts[:-1]), content_css_url=u.theme("_", "reader-content.css"), key=key))
+        return PlainTextResponse("There is no in-browser reader for this file type.", 404)
+
+    def passed_on(request: Request, user, kind: str, query: str = "") -> Response:
+        """The file, a comic page or a cover from the other server, passed through piece by piece. Range, If-Range and If-None-Match go on
+        to it, and 200, 206, 304 and 416 come back. Its headers are not trusted: only a few are taken, each in a fixed form."""
+        name, root = request.path_params["server"], request.path_params["root"]
+        parts = _parts(request.path_params["path"])
+        for part in (root, *parts):
+            check_segment(part)
+        address, key = target(user, name)
+        check_adult(user, name, address, key, root, parts)
+        try:
+            got = linkclient.stream(address, _api_path(kind, root, parts, query), key, {h: request.headers[h] for h in FORWARD if h in request.headers})
+        except LinkError as e:
+            raise unreachable(name, e)
+        seen(name, True)
+        if got.status == 404:
+            got.close()
+            raise NotFound("not there on the linked server")
+        if got.status not in (200, 206, 304, 416):
+            got.close()
+            raise Problem("The key for %s was revoked at the other end. Ask for a new invite." % name if got.status == 401
+                          else "%s answered with an error (HTTP %d)." % (name, got.status))
+        h = got.headers
+        out = {"X-Content-Type-Options": "nosniff"}
+        if ETAG.fullmatch(h.get("etag", "")):
+            out["ETag"] = h["etag"]
+        if CONTENT_RANGE.fullmatch(h.get("content-range", "")):
+            out["Content-Range"] = h["content-range"]
+        if h.get("content-length", "").isdigit():
+            out["Content-Length"] = h["content-length"]
+        if h.get("accept-ranges") == "bytes":
+            out["Accept-Ranges"] = "bytes"
+        if ONE_DAY.fullmatch(h.get("cache-control", "")):
+            out["Cache-Control"] = h["cache-control"]
+        if kind == "dl":
+            out["Content-Type"], out["Content-Disposition"] = "application/octet-stream", attachment(parts[-1])
+        else:
+            sent = h.get("content-type", "").split(";")[0].strip().lower()
+            out["Content-Type"] = sent if sent in IMAGE_TYPES else "application/octet-stream"
+        if got.status == 304:
+            got.close()
+            return Response(status_code=304, headers={k: v for k, v in out.items() if k in ("ETag", "Cache-Control", "X-Content-Type-Options")})
+        return StreamingResponse(got.body, status_code=got.status, headers=out, background=BackgroundTask(got.close))
+
+    @as_file
+    async def download(request: Request, user):
+        return await run_in_threadpool(passed_on, request, user, "dl")
+
+    @as_file
+    async def comic_page(request: Request, user):
+        number = request.query_params.get("page", "0")
+        if not number.isdigit() or len(number) > 6:
+            raise PathError("page must be a number")
+        return await run_in_threadpool(passed_on, request, user, "cbz", "page=" + number)
+
+    @as_file
+    async def cover(request: Request, user):
+        width = request.query_params.get("w", "")
+        return await run_in_threadpool(passed_on, request, user, "thumb", "w=" + width if width.isdigit() and len(width) <= 4 else "")
+
+    @guarded("api")
+    async def nothing_saved(request: Request, user):
+        raise NotFound("the place in a linked book is not kept yet")
+
+    return [
+        Route("/linked/{server}", server_page),
+        Route("/linked/{server}/browse/{root}", folder),
+        Route("/linked/{server}/browse/{root}/{path:path}", folder),
+        Route("/linked/{server}/read/{root}/{path:path}", read),
+        Route("/linked/{server}/dl/{root}/{path:path}", download),
+        Route("/linked/{server}/cbz/{root}/{path:path}", comic_page),
+        Route("/linked/{server}/thumb/{root}/{path:path}", cover),
+        Route("/linked/{server}/api/{rest:path}", nothing_saved),
+    ], card
