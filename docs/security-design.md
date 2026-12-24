@@ -49,6 +49,8 @@ each reader keeps their own rights. Neither side alone does anything.
 - The key still only reads. Naming a user adds no way to write, upload or open the admin page, and the place in a linked book is still kept on the reading server.
 - If the key leaks, the thief can name any user of the sharing server and read what that user may read there, within what the link allows, until the key is revoked.
   The sharing server cannot tell the difference, so give a trusted link only the libraries and adult right you would give that guest anyway.
+- The same name on both servers is the same reader (card 97), and the reading server alone decides who carries a name. Whoever administers the reading server can add a user
+  with any name and read as that user here, within the link's limits. Mark only a server whose administrators you trust as you trust this one's.
 
 ### Invites
 
