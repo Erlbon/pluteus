@@ -2,7 +2,7 @@
 
 What music apps can and cannot do with pluteus today, measured against the premise: **the folder hierarchy is everything, and pluteus builds nothing.** No scan, no index, no walk, no background job, no database of the library. A call may only open the folders it needs, when an app asks. Nothing in the program was changed for this review. The answers go on the decision page (one card per proposal, Yes / No / Later); this file holds the same proposals and reasons.
 
-**How it was checked.** Read `pluteus/subsonic.py` as it is after commit 04cf1e5 (every handler, the empty answers and the no-ops), `pluteus/config.py`, the README's music section and the tests. Each claim below was confirmed in the code (file and line given). The no-walk calls were also run read-only against the owner's real `D:/780 - Music/0 - Bands` folder over the network, with `artist_level = 2`: the artist list took 29 folder listings for 1586 artists (3.5 s from the laptop), one artist 6 listings, an alphabetical page 63 then 22, ten random albums 40, a search 40.
+**How it was checked.** Read `pluteus/subsonic.py` as it is after commit 04cf1e5 (every handler, the empty answers and the no-ops), `pluteus/config.py`, the README's music section and the tests. Each claim below was confirmed in the code (file and line given). The no-walk calls were also run read-only against a real `Bands` folder over the network, with `artist_level = 2`: the artist list took 29 folder listings for 1586 artists (3.5 s from the laptop), one artist 6 listings, an alphabetical page 63 then 22, ten random albums 40, a search 40.
 
 **Compared with** the Subsonic API 1.16.1 and the OpenSubsonic extensions, and with what Tempo, Symfonium, Ultrasonic and Android Auto ask for, from knowledge. The specification site was not opened for this review. Tempo, Ultrasonic and Android Auto were tested on real devices on 2026-11-04, before today's changes.
 
@@ -33,7 +33,7 @@ What music apps can and cannot do with pluteus today, measured against the premi
 - **Effort:** small. **Recommendation:** Yes.
 
 ### 3. One artist level per library, but the music folder mixes depths
-- **What:** the level is per library (`pluteus/config.py:40`). In `D:/780 - Music`, `0 - Bands` is Letter/Artist, `1.5 - Hip-hop` is Country/Artist, `6.2 - Compilations` holds albums directly.
+- **What:** the level is per library (`pluteus/config.py:40`). In the owner's music folder, `0 - Bands` is Letter/Artist, `1.5 - Hip-hop` is Country/Artist, `6.2 - Compilations` holds albums directly.
 - **Why:** pointing music apps at the whole music folder cannot give one right level.
 - **Fix:** no code: add one library per genre folder you want in the car (`bands` = `/library/music/0 - Bands` at level 2, `hiphop` = `/library/music/1.5 - Hip-hop` at level 2, `compilations` = `/library/music/6.2 - Compilations` at level 1, where each album shows as its own "artist"), and tick only those. The folders are already mounted, so `docker-compose.yml` does not change. The cost: stars and saved positions are kept per library, so a heart given in the web pages under `music` does not show under `bands`.
 - **Effort:** small. **Recommendation:** Yes (as a setup step; no code).
@@ -79,7 +79,7 @@ What music apps can and cannot do with pluteus today, measured against the premi
 ## 3. Larger tasks that fit the premise
 
 ### 10. Playlists as .m3u files in the user's upload folder, starting with the gonic export
-- **What:** `getPlaylists` answers empty and the other playlist calls are not supported (`pluteus/subsonic.py:175`, `:219`). gonic holds 6 playlists for you (120 songs) as `.m3u` files in `D:\temp\_docker\gonic\playlists\2`, pointing into the same music folder.
+- **What:** `getPlaylists` answers empty and the other playlist calls are not supported (`pluteus/subsonic.py:175`, `:219`). gonic holds 6 playlists for you (120 songs) as `.m3u` files in its own playlist folder, pointing into the same music folder.
 - **Why:** playlists are the main thing an app user misses after artists and albums, and Android Auto shows them on its first screen. A playlist file in a folder is the folder hierarchy at work: nothing is built.
 - **Fix:** `getPlaylists` lists the `.m3u` files in the user's `Playlists` folder in the upload folder, and `getPlaylist` reads one. `createPlaylist`, `updatePlaylist` and `deletePlaylist` write or remove those files, only in the upload folder, never in a library. A one-off export copies gonic's 6 lists there with the paths turned into `music/...`. The web player learns to tell a song playlist from a radio station list. Open question from before: paths as library name plus path (my pick) or as full server paths.
 - **Effort:** large. **Recommendation:** Yes.

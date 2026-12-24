@@ -317,8 +317,9 @@ class App(tk.Tk):
         user = self.selected_user()
         if user is None:
             return
-        if messagebox.askyesno("Remove user", "Remove %s?\n\nTheir upload folder and reading progress stay on the server; "
-                               "they just cannot log in any more." % user.name, parent=self, icon="warning"):
+        if messagebox.askyesno("Remove user", "Remove %s?\n\nThey can no longer log in. The server deletes their reading progress, "
+                               "bookmarks, lists, settings and app key, and you cannot get them back.\n\nTheir upload folder stays "
+                               "on the server: a new user with the same name gets it." % user.name, parent=self, icon="warning"):
             ok, _ = self.guard(lambda: self.model.remove_user(user.name), "Removed %s." % user.name)
             self.after_change(ok)
 
@@ -372,7 +373,8 @@ class App(tk.Tk):
             return
         if self.model.changed_on_disk() and not messagebox.askyesno(
                 "The file changed", "The file on disk is different from what you opened (someone, or a user change in this "
-                "app, edited it).\n\nSave anyway and overwrite those changes?", parent=self, icon="warning"):
+                "app, edited it).\n\nSave anyway and overwrite those changes? The file that is on disk now is kept as "
+                "config.toml.bak.", parent=self, icon="warning"):
             return
         ok, _ = self.guard(lambda: self.model.save_text(self._typed()),
                            "Saved. The previous file is kept as config.toml.bak. " + RESTART_NOTE)
@@ -382,7 +384,7 @@ class App(tk.Tk):
 
     def reload_text(self) -> None:
         if self.text.edit_modified() and not messagebox.askyesno(
-                "Discard changes", "Throw away your unsaved edits and read the file again?", parent=self, icon="warning"):
+                "Discard changes", "Your unsaved edits are lost. Read the file from the disk again?", parent=self, icon="warning"):
             return
         self._load_text()
         self.refresh_users()

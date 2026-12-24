@@ -227,9 +227,9 @@ def _relay_box(r) -> str:
     rows = [[escape(s["user"]), escape(s["kind"]), escape(s["label"]), escape(ago(s["since"], now)), _size(s["bytes"]), *quality(s),
              _post("/relay/stop", {"id": s["id"]}, "Stop", "Stop this stream? The listener's player will end.", True)] for s in r["open"]]
     open_html = _table(["User", "Kind", "Station (file#number)", "Since", "Carried", "Rate", "Source stalls", "Slow browser link", ""], rows, "No audio stream is open.", labels=True)
-    open_help = ("<p class='pl-muted'>A stream that is spotty shows where: <b>source stalls</b> mean the stream itself went quiet for over a second before it "
-                 "reached pluteus (the provider or Dispatcharr); <b>slow browser link</b> means pluteus had the data but the connection to the listener "
-                 "(upload speed, the proxy) could not take it fast enough.</p>") if rows else ""
+    open_help = ("<p class='pl-muted'>If a stream keeps stopping, look here for the cause. <b>Source stalls</b>: the source sent nothing for more than a second. "
+                 "The problem is at the provider. <b>Slow browser link</b>: Pluteus had the data, but the connection to the listener was too slow "
+                 "(the upload speed or the proxy).</p>") if rows else ""
     channel_rows = [[escape(user), escape(label), _post("/relay/stop-channel", {"user": user, "key": label}, "Stop",
                                                           "Stop this channel? It stays refused for two minutes.", True)] for user, label in r["channels"]]
     channels = _table(["User", "TV channel (file#number)", ""], channel_rows, "") if channel_rows else ""
@@ -340,8 +340,8 @@ def libraries_page(ctx: Ctx, roots: list, can_browse: bool, can_edit: bool, flas
         rows.append([escape(r["name"]), "<code>%s</code>" % escape(r["path"]),
                      _root_light(r), escape(space),
                      _post("/libraries/remove", {"name": r["name"]}, "Remove",
-                           "Remove the library %s? Nothing on disk is touched and reading progress stays on the server, but "
-                           "people limited to this library lose access." % r["name"], True)])
+                           "Remove the library %s? Its files stay on the disk and reading progress stays on the server. Nobody can open it "
+                           "here until you add it again." % r["name"], True)])
     table = _table(["Name", "Folder", "State", "Disk", ""], rows, "No libraries.")
     browse = ("<button class='pl-btn' type='button' id='lib-browse'>Browse folders&hellip;</button>"
               "<div class='pl-picker' id='lib-picker' data-browse='/libraries/browse' hidden></div>") if can_browse else (
@@ -355,7 +355,9 @@ def libraries_page(ctx: Ctx, roots: list, can_browse: bool, can_edit: bool, flas
            "<input type='text' name='name' id='lib-name' autocapitalize='off' required placeholder='music'></label>"
            "<button class='pl-btn pl-btn-primary' type='submit'>Add library</button></form>" % browse)
     note = ("<p class='pl-muted'>A new library is available as soon as you add it. Users whose folders are set to <strong>All "
-            "folders</strong> see it at once; for the others tick it on the Users tab. Pluteus only reads these folders.</p>")
+            "folders</strong> see it at once; for the others tick it on the Users tab. Pluteus only reads these folders, unless a library has "
+            "<code>notes = \"edit\"</code> in <code>config.toml</code>: then users with the Notes right can write, replace and delete its "
+            "note files.</p>")
     scripts = (ctx.urls.static("admin-libraries.js"),) if can_browse else ()
     return page(ctx, "Libraries", "libraries", _box("Libraries", table + note) + _music_box(roots, up, music) + _box("Add a library", add)
                 + _uploads_box(up), flash, error, scripts)
@@ -571,7 +573,8 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
                 % (escape(u.name), escape(u.name), _roots_boxes(root_names, u.roots), _flags(u.adult, u.upload, u.admin, u.notes),
                    _key_form(u.name, u.name in (keys or {})) +
                    ("" if u.name == me else _post("/users/remove", {"name": u.name}, "Remove user",
-                                                  "Remove %s? Their upload folder and reading progress stay on the server." % u.name, True))))
+                                                  "Remove %s? Their reading progress, bookmarks, lists, settings and app key are deleted, and you cannot get "
+                                                  "them back. Their upload folder stays on the server: a new user with the same name gets it." % u.name, True))))
         rows.append([USER_ICON + escape(u.name) + (" <span class='pl-muted'>(you)</span>" if u.name == me else ""),
                      roots_cell(u.roots)] + rights + [edit])
     table = _table(["User", "Folders"] + [label for label, _ in RIGHTS] + [""], rows, "No users.", labels=True,

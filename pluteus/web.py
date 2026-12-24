@@ -244,7 +244,7 @@ def _row_actions(urls: Urls, root: str, parts: tuple, name: str) -> str:
     return ("<span class='pl-actions'>"
             "<form method='post' action='%s' data-rename='%s'><input type='hidden' name='name' value=''>"
             "<button class='pl-btn pl-btn-small' type='submit'>Rename</button></form>"
-            "<form method='post' action='%s' data-confirm='Delete %s?'>"
+            "<form method='post' action='%s' data-confirm='Delete %s? It is deleted from the server at once. You cannot get it back.'>"
             "<button class='pl-btn pl-btn-small' type='submit'>Delete</button></form></span>"
             % (escape(urls.files("rename", root, parts)), escape(name),
                escape(urls.files("delete", root, parts)), escape(name)))
@@ -870,7 +870,7 @@ def streams_page(ctx: Ctx, entries: list, key_note: str, message: str = "", erro
         if shown.get("headers"):
             what.append("headers: " + ", ".join(shown["headers"]))
         rows.append("<li class='pl-row'><span class='pl-title-text'><strong>%s</strong>%s<br><span class='pl-muted'>%s &middot; sent only to %s</span></span>"
-                    "<form method='post' action='%s' data-confirm='Delete the stored stream %s?'><input type='hidden' name='action' value='delete'>"
+                    "<form method='post' action='%s' data-confirm='Delete the stored stream %s? Its login and headers are deleted. You cannot get them back.'><input type='hidden' name='action' value='delete'>"
                     "<input type='hidden' name='name' value='%s'><button class='pl-btn pl-btn-small' type='submit'>Delete</button></form></li>"
                     % (escape(e["name"]), badges[e["status"]], escape(", ".join(w for w in what if w) or "nothing"),
                        escape(", ".join(shown.get("hosts", [])) or "no host"), escape(ctx.urls.my_streams()), escape(e["name"]), escape(e["name"])))
@@ -925,14 +925,14 @@ def note_editor_page(ctx: Ctx, root: str, parts: tuple, *, name: str, names: tup
     preview = ("<section class='pl-card'><h2>Preview</h2><div class='pl-markdown'>%s</div></section>" % preview_html) if preview_html else ""
     # what Remove asks (scheme.js shows it) says what really goes: the library's own note is gone for everybody
     if in_place:
-        sure = "Remove this note from your upload folder?"
+        sure = "Remove this note from your upload folder? You cannot get it back."
     elif len(choices) > 1:                                   # the "Save it as" choice above decides which note the button removes
         sure = ("Remove the note? Saved as your own note, only your copy is removed. "
-                "Saved as a note in the library, the shared note is removed for everybody who sees this folder.")
+                "Saved as a note in the library, the shared note is removed for everybody who sees this folder. You cannot get it back.")
     elif where_kind == "library":
-        sure = "Remove this note from the library? It is the shared note: it is removed for everybody who sees this folder."
+        sure = "Remove this note from the library? It is the shared note: it is removed for everybody who sees this folder. You cannot get it back."
     else:
-        sure = "Remove your note? The library is not touched."
+        sure = "Remove your note? You cannot get it back. The library is not touched."
     remove = ("<button class='pl-btn pl-btn-danger' type='submit' name='action' value='remove' formnovalidate "
               "data-confirm='%s'>Remove</button>" % escape(sure)) if exists else ""
     title = "Edit note" if name else "Add a note"

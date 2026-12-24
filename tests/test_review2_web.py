@@ -35,7 +35,7 @@ def test_the_remove_question_says_what_is_removed(up):
     lib, user = app.state.library, app.state.cfg.users["alice"]
     notes.save(lib, 0, user, "books", ("Good Author",), "about.md", "mine\n", "")
     own = me.get(FOLDER + "?name=about.md", headers=HTML).text
-    assert "data-confirm='Remove your note? The library is not touched.'" in own            # true here: the overlay copy is the user's own
+    assert "data-confirm='Remove your note? You cannot get it back. The library is not touched.'" in own            # true here: the overlay copy is the user's own
 
 
 def test_the_remove_question_for_a_library_note_does_not_say_the_library_is_untouched(shared):
@@ -55,7 +55,7 @@ def test_the_remove_question_by_kind_of_note(tmp_path):
     assert asked(in_place=False, where_kind="library", choices=(("library", "x"),)).startswith("Remove this note from the library?")
     both = asked(in_place=False, where_kind="own", choices=(("own", "x"), ("library", "y")))
     assert "not touched" not in both and "everybody" in both                                # the choice on the page decides which note goes
-    assert asked(in_place=True, where_kind="own", choices=(("own", "x"),)) == "Remove this note from your upload folder?"
+    assert asked(in_place=True, where_kind="own", choices=(("own", "x"),)) == "Remove this note from your upload folder? You cannot get it back."
 
 
 # ---- card 45: a note above the editor's size limit ------------------------------------------------------------------------------------

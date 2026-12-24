@@ -76,7 +76,8 @@ def _user_command(a) -> int:
                           admin=True if a.admin else (False if a.no_admin else None))
         print("Updated user %s." % a.name)
     elif a.user_cmd == "remove":
-        if not a.yes and input("Remove user %s? [y/N] " % a.name).strip().lower() != "y":
+        if not a.yes and input("Remove user %s? The server deletes their reading progress, bookmarks, lists, settings and app key, "
+                                 "and you cannot get them back. Their upload folder stays. [y/N] " % a.name).strip().lower() != "y":
             print("Cancelled.")
             return 1
         useredit.remove_user(a.config, a.name)

@@ -1,91 +1,114 @@
-# The note format
+# Notes about a folder
 
-A *note* is a short Markdown file that sits next to what it describes. pluteus shows it on the folder page, links to it from the music
-player, and hands the biography to Subsonic apps. The format is deliberately plain, so any editor, and any other tool, can write it without
-a line of pluteus code.
+A note is a short Markdown file in the folder that it describes. Pluteus shows it on the page of the folder. The music player links to it, and
+music apps show it as the biography of the artist.
+
+You can write notes with any text editor, or in the browser.
 
 ## The files
 
-| File name (any letter case) | Where it goes | Shown |
-|---|---|---|
-| `artist.md`, `author.md`, `series.md`, `album.md`, `about.md` | in the folder it describes | at the top of the folder page; the first one found in this order wins |
-| `README.md`, `index.md` | in any folder | at the bottom, like on GitHub |
-| `artist.nfo`, `album.nfo`, `metadata.opf` | in the folder | only when the folder has no note of the names above: the biography, review or description inside is shown as plain paragraphs |
+| File name | Where Pluteus shows it |
+|---|---|
+| `artist.md`, `author.md`, `series.md`, `album.md`, `about.md` | At the top of the folder page. If there are more, the first one in this order counts. |
+| `README.md`, `index.md` | At the bottom of the folder page |
+| `artist.nfo`, `album.nfo`, `metadata.opf` | At the top, only if the folder has no note from the first row |
 
-When a folder has no note of the names above and no `.nfo` or `.opf`, but holds exactly one `.epub` or `.cbz`, the description written inside that book (the EPUB's `dc:description`, the CBZ's `ComicInfo.xml` Summary) is shown instead.
+Capital letters in the file name make no difference.
 
-Other `.md`, `.markdown` and `.txt` files are ordinary documents: they open as a page, but they are not "the note of a folder".
+If a folder has none of these files, but has exactly one `.epub` or `.cbz`, the page shows the description inside that book. For an EPUB
+this is `dc:description`. For a CBZ it is the Summary in `ComicInfo.xml`.
 
-A note a user wrote through the browser is kept in that user's own upload folder (`Notes/<library>/<folder path>/artist.md`) and wins over the
-library's note, for that user only. A note written with the *notes* right on a library set to `notes = "edit"` is written into the library
-itself and is seen by everybody who sees the folder.
+Other `.md` and `.txt` files are normal documents. They open as a page of their own.
+
+## Who can write a note
+
+When you add or change a note in the browser, Pluteus normally saves your own copy. It goes to your upload folder, in
+`Notes/<library>/<folder>/artist.md`. Only you see it, and you see it in place of the note in the library. For this you need an upload folder.
+
+An administrator can also allow shared notes. Pluteus then writes the file into the library itself, for everyone who sees the folder. Two things
+are necessary:
+
+1. In `config.toml`, the library has the line `notes = "edit"`, and Pluteus can write to its folder.
+2. The user has the right **May write shared notes** on the **Users** tab of the admin page.
+
+> [!WARNING]
+> Shared notes change files in your library. Saving replaces the old note, and removing deletes the file. Pluteus keeps no older copy, and you
+> cannot get the text back. Make a backup of your notes first.
+
+Pluteus writes only the note files of the first row and `README.md`. If the file changed after you opened the page, Pluteus does not save, so
+that no other change is lost. A note in the editor can be 64 KB at most.
 
 ## The text
 
-Ordinary Markdown: headings, lists, task lists, tables, quotes, code, links and images. Safe by construction: raw HTML is shown as text,
-links may only go to `http`, `https`, `mailto` or a file in the same library, and images only from the same library. A file over 256 KB is not
-rendered.
+You can use normal Markdown: headings, lists, task lists, tables, quotes, code, links and pictures.
 
-One addition, optional:
+- HTML in the file shows as text. It never runs.
+- Links can go to `http`, `https`, `mailto`, or a file in the same library. Pictures must be in the same library.
+- Pluteus does not format a file larger than 256 KB.
+- A note with `[[double brackets]]` shows the brackets. They are not links.
+- When you open the note as its own page, each heading has a link you can copy. With four or more headings, the page has a list of contents.
 
-- **Front matter**, a block at the very top between two lines of `---`:
+### The block at the top
 
-  ```markdown
-  ---
-  title: Kaizers Orchestra
-  years: 2000-
-  genres: [rock, norwegian]
-  tags:
-    - band
-    - stavanger
-  audience: kids          # reserved: who the folder is for (kids, adult)
-  status: draft           # reserved: tools that create notes write `draft` until a person has read them
-  links: [https://example.org/]
-  ---
-  ```
+A note can start with a block of facts, called front matter:
 
-  Plain `key: value` lines, `key: [a, b]` lists and `- item` lists, nothing nested. pluteus reads `title` (the page title) and hides the block;
-  in an `about.md` it also reads `layout`, which tells music apps how the folders below are arranged (`layout: letter/artist/album`:
-  the artists are two folders down; `country/artist/album` the same; `artist/album` one down; `album` for a collection, each album
-  folder its own artist), for everything inside that folder until a nearer `about.md` says otherwise;
-  the other keys are kept for other tools (Obsidian, Jekyll and friends read the same block). A block that is not clean is left alone and shown
-  as it is.
+```markdown
+---
+title: The Example Band
+years: 2000-
+genres: [rock, folk]
+tags:
+  - band
+status: draft
+---
+```
 
-Notes hold text, not navigation: `[[double brackets]]` are not links and are shown as they are. The folders are the structure; a note does not need to point at them.
+Pluteus uses two of these lines and does not show the block:
 
-In a full page (not in a folder's note box) headings get an anchor (`#heading`, a link you can copy) and a document with four or more headings
-gets a contents list.
+- `title` is the title of the page.
+- `layout`, only in `about.md`, tells music apps where the artists are.
 
-## Discographies: the note names the releases, the folders say which ones the library has
+Write simple lines: `key: value`, `key: [a, b]`, or a list with `- item`. If Pluteus cannot read the block, it shows it as text. Other programs, such as Obsidian,
+use the same kind of block.
 
-A band's note may list its releases as plain lines, under a heading such as **Discography**, **Studio albums**, **Live albums**, **Compilations**, **EPs**, **Singles**,
-**Remixes**, **Soundtracks** or **Releases** (a trailing "(all)" or "(selected)" in the heading is ignored):
+| `layout` in `about.md` | Where the artists are |
+|---|---|
+| `artist/album` | One folder down |
+| `letter/artist/album`, `country/artist/album` | Two folders down |
+| `album` | Nowhere: it is a collection, and each album folder is its own artist |
+
+The line counts for everything inside the folder, until an `about.md` further down says something else. See [Library layout](library-layout.md).
+
+## Lists of albums
+
+A note about a band can list its albums, one on each line:
 
 ```markdown
 ### Studio albums
-- Speak & Spell (1981)
-- A Broken Frame (1982)
-- Violator (1990)
+- The First One (1981)
+- The Second One (1982)
 ```
 
-When the page is shown, pluteus compares each title with the folder names *next to the note* (one listing, nothing else is searched) and adds a badge: **in library** or
-**missing**. Titles and folder names match ignoring case, a leading or trailing year (`[1981] - Speak And Spell`, `Speak & Spell (1981)`), brackets, punctuation, and `&` against
-`and`. The badge is computed live, so it stays right as albums are added or removed: **do not write "(in this library)" or a separate "in this library" list into the note**,
-it would only repeat what pluteus shows and go out of date. No links are needed or wanted in a note: the notes are text, the folders are the structure.
+Pluteus compares each title with the names of the folders beside the note. It then shows **in library** or **missing** after the title. It ignores
+capital letters, brackets, punctuation, a year at the start or end, and the difference between `&` and `and`.
 
-## For tools that write notes
+This works under these headings: **Discography**, **Studio albums**, **Live albums**, **Compilations**, **EPs**, **Singles**, **Remixes**, **Soundtracks** and
+**Releases**. A heading can also end in "(all)" or "(selected)".
 
-- Write UTF-8 with a `---` front matter block and put `status: draft` in it.
-- Never overwrite an existing note: write only where there is none.
-- List releases as plain `- Title (Year)` lines (see Discographies above): no `[[links]]`, no "in this library" annotations.
-- Use the file name for the level (see [library-layout.md](library-layout.md)).
-- Plain text under about 64 KB is the sweet spot; the editor in pluteus refuses more than that.
-- Extra front matter keys are fine: pluteus reads only `title` and ignores the rest. The Redactor apps stamp their notes with `generator: <app and version>`, `note-format: <shape number>`
-  and `body-sha: <fingerprint of the generated text>` (plain `key: value` lines). The viewer does not show them, and the editor shows the whole file, front matter included, and saves exactly
-  what is in the box, so the keys survive an edit untouched. After a person has edited a note the fingerprint no longer matches the text, which is how the Redactor apps see that it was
-  edited by hand and never replace it.
+Do not write "in this library" in the note yourself. Pluteus finds it each time you open the page.
 
-## What pluteus does not do with notes
+## For programs that write notes
 
-No search across notes, no backlinks, no tag pages: that would need an index, and pluteus has none on purpose. No online look-ups either: the
-filling-in of notes is for other tools (the Redactor apps), and `status: draft` tells a reader that nobody has checked them yet.
+- Write UTF-8, with a front matter block that has `status: draft`. The word tells the reader that nobody has checked the text yet.
+- Write a note only where there is none. Never replace one.
+- List albums as plain `- Title (Year)` lines, with no `[[links]]` and no "in this library".
+- Use the file name for the level, as in [Library layout](library-layout.md).
+- Keep the text below 64 KB. The editor in Pluteus refuses more.
+- `audience` (`kids` or `adult`) is reserved: it says who the folder is for.
+- Other keys are allowed. Pluteus ignores them, and its editor saves the block exactly as it is in the box.
+
+The Redactor apps add three keys: `generator` (the app and its version), `note-format` (the number of the format) and `body-sha` (a fingerprint of the
+text). After a person edits the note, the fingerprint no longer matches. That is how these apps know that they must not replace it.
+
+Pluteus has no search in notes, no list of tags, and no list of notes that link to a note. Those need an index, and Pluteus has none. It also does not look
+up facts on the internet.

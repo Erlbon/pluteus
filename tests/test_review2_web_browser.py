@@ -122,11 +122,11 @@ def test_delete_in_the_upload_folder_asks_once_and_no_means_no(page, tmp_path):
     asked = answer(page, False)
     page.click("form[data-confirm] button")
     settled(page)
-    assert asked == ["Delete keep.txt?"] and kept.exists()
+    assert asked == ["Delete keep.txt? It is deleted from the server at once. You cannot get it back."] and kept.exists()
     asked = answer(page, True)
     with page.expect_navigation():
         page.click("form[data-confirm] button")
-    assert asked == ["Delete keep.txt?"] and not kept.exists()            # asked once (not once by each script), then done
+    assert asked == ["Delete keep.txt? It is deleted from the server at once. You cannot get it back."] and not kept.exists()            # asked once (not once by each script), then done
 
 
 def test_remove_in_the_note_editor_asks_before_the_note_goes(page, tmp_path):

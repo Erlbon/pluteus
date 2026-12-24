@@ -224,7 +224,7 @@ level and short `about.md` notes at genre level; comics `series.md` in each seri
 the underscore grouping folders (`_Crossovers` ...), which also settles what `_` means. The note names `album.md` and `series.md` are added to the
 recognised names. The owner's existing read-only structure checker (yes/no review page, renames only with a yes and with undo) is extended to
 report where the layout deviates and where a folder at a note level still has no note. To be confirmed by the owner before it is written: the
-music and books layouts (the comics layout is recorded; "780 - Music" suggests Dewey numbering).
+music and books layouts (the comics layout is recorded).
 
 **Audiences:** notes follow the same folder markers as everything else (a note inside an `.adult` folder is as hidden as the folder).
 
@@ -232,8 +232,8 @@ music and books layouts (the comics layout is recorded; "780 - Music" suggests D
 
 **Owner, 2026-10-24:** wanted, **on the same network only** (remote access and a second site were tried as a design and dropped as a blind path).
 Devices: Google Cast and DLNA/UPnP; not AirPlay, Roku or Miracast (nothing to test them on, and Miracast has never worked for the owner). The first
-device is a TCL P745 (Google TV). Transcoding is allowed here as an optional ffmpeg feature (the one exception to "Out of scope on purpose" under
-item 1: it applies to files a device cannot play, never to the relay's streams). Set-up and design are in `docs/cast.md`, the threat model in SECURITY.md.
+device is a Google TV. Transcoding is allowed here as an optional ffmpeg feature (the one exception to "Out of scope on purpose" under
+item 1: it applies to files a device cannot play, never to the relay's streams). Set-up and design are in `docs/cast.md`, the threat model in `docs/security-design.md`.
 
 | Step | Contents | Size |
 |---|---|---|
@@ -294,7 +294,7 @@ delegation (card 85) only the folder, download and viewer routes move out of `ap
 - **96 The phone stays the target device**, not a travel router: far more people have an old phone than a travel router.
 - **97 Trusted link for your own servers (owner, 2026-11-23):** servers under one owner's control get a tighter link than friends'
   servers. Each server keeps its own users and nothing is kept in step between them; on a trusted link the receiving server says *who*
-  is reading ("this is erlend"), the link key vouches for it, and the sharing server treats the reader as its own user of that name, with
+  is reading ("this is anna"), the link key vouches for it, and the sharing server treats the reader as its own user of that name, with
   that user's rights there. Friends' servers keep the plain guest link (card 92); trust is switched on only for links marked as your own.
   **It includes importing users from the other machine:** on a trusted link, the admin page can list the other server's users and import
   chosen ones, so the same names exist on both sides. An import is a one-off copy started by the owner, not ongoing sync.
@@ -419,9 +419,9 @@ decides whether a short-lived cache is needed.
 
 ## 8. An Android server app
 
-**Where it stands (2026-11-25):** the proof of concept works. An Asus Zenfone 9 (Android 14) runs pluteus 0.9.30 under Termux, is reached
-over Tailscale (`http://zenfone-9:8080`), and comes back by itself after a restart (Termux:Boot, always-on VPN). It was set up with a laptop
-adb script and a one-line Termux script (`C:\Temp\Claude\pluteus-android`: `setup-phone.ps1`, `termux-setup.sh`, `termux-guide.md`). The
+**Where it stands (2026-11-25):** the proof of concept works. An Android 14 phone runs pluteus 0.9.30 under Termux, is reached
+over Tailscale (`http://phone:8080`), and comes back by itself after a restart (Termux:Boot, always-on VPN). It was set up with a laptop
+adb script and a one-line Termux script (`setup-phone.ps1`, `termux-setup.sh`, `termux-guide.md`). The
 owner: "working pretty well". The week's test (guide, section 10) is still to run.
 
 **Open question 109: an Android server app, after the week's test.**

@@ -2,7 +2,7 @@
 
 A read-only review of the whole code base: 14,300 lines of Python in `pluteus/`, 3,100 lines of first-party JavaScript, the packaging, the CI and the tests. Nothing in the repo was changed apart from this file. The answers go on the decision page (one card per finding, Yes / No / Later); this file holds the same findings and reasons.
 
-**How it was checked.** The repo was fetched and pulled first (already up to date, working tree clean). Six Fable reviewers each read one slice in full: (1) `app.py`, `urls.py`, `bodies.py`; (2) login, sessions, throttle, state database, config and the editors; (3) the file layer, uploads, WebDAV, zip, comics, thumbnails and the tag readers; (4) the page builders, OPDS, notes, Markdown and all the JavaScript; (5) Subsonic, the relay, radio, cast and the update check; (6) the admin app, packaging, CI and the test suite. Each was told to prove a finding or mark it PLAUSIBLE. Most CONFIRMED findings were run in-process against the real code with temp trees (no server, no network, the libraries were not touched). I then read the code behind the headline findings myself (cards 1 to 5, 9, 12, 13, 17, 20, 24, 37); the rest stand on the reviewer's proof as stated on each card.
+**How it was checked.** The repo was fetched and pulled first (already up to date, working tree clean). Six reviewers each read one slice in full: (1) `app.py`, `urls.py`, `bodies.py`; (2) login, sessions, throttle, state database, config and the editors; (3) the file layer, uploads, WebDAV, zip, comics, thumbnails and the tag readers; (4) the page builders, OPDS, notes, Markdown and all the JavaScript; (5) Subsonic, the relay, radio, cast and the update check; (6) the admin app, packaging, CI and the test suite. Each was told to prove a finding or mark it PLAUSIBLE. Most CONFIRMED findings were run in-process against the real code with temp trees (no server, no network, the libraries were not touched). I then read the code behind the headline findings myself (cards 1 to 5, 9, 12, 13, 17, 20, 24, 37); the rest stand on the reviewer's proof as stated on each card.
 
 **The test suite** ran once in full: 1052 passed, 2 skipped, 0 failed, 200 seconds.
 
@@ -351,9 +351,9 @@ A read-only review of the whole code base: 14,300 lines of Python in `pluteus/`,
 - **Fix:** when `library_bases` is set, require the real path to be inside a base.
 - **Effort:** small. **Recommendation:** Yes.
 
-### 60. The work e-mail address is in 236 of 274 commits
+### 60. An e-mail address is in 236 of 274 commits
 - **What:** the author field up to about 20 October; newer commits use the GitHub noreply address. No addresses in file contents. CONFIRMED.
-- **Why:** your rule: no work e-mail in public repos. This only matters on the day the repo goes public.
+- **Why:** no private e-mail address belongs in a public repo. This only matters on the day the repo goes public.
 - **Fix:** before going public, rewrite the authors with a mailmap and force-push, or publish from a squashed history.
 - **Effort:** medium. **Recommendation:** Later (before the repo goes public; the rule decides it then).
 

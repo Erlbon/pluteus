@@ -1,182 +1,181 @@
-# pluteus configuration. Copy to config.toml (git-ignored) and edit.
-# Check it with:  python -m pluteus check-config --config config.toml
+# The settings of Pluteus. Copy this file to config.toml and change the copy.
+# After a change, check the file:  pluteus check-config --config config.toml
+# From the source code, write "python -m pluteus" in place of "pluteus" in all commands.
+# Then restart Pluteus. Only changes to users work without a restart.
 #
-# TOML rule worth knowing: a key belongs to the [table] header ABOVE it. Every setting below lives
-# in [server], so keep them there. A setting typed under [[roots]] or [[users]] is refused with an
-# error, never silently ignored.
+# A line that starts with # is off. Remove the # to use the setting.
+# Each setting belongs to the [...] line above it. Keep all server settings under [server].
+# Pluteus refuses a setting that is in the wrong place, and tells you so.
 
 [server]
-host = "127.0.0.1"          # use "0.0.0.0" inside Docker or to serve the whole LAN
+# The address to listen on. "127.0.0.1": only this computer. "0.0.0.0": all devices on your network. In Docker, use "0.0.0.0".
+# WARNING: Pluteus uses plain HTTP. Do not open this port to the internet. First read docs/internet.md.
+host = "127.0.0.1"
 port = 8080
-page_size = 50              # entries per OPDS / web page
-# base_path = "/library"    # only when served under a prefix by a reverse proxy
-# auth_cache_seconds = 300  # successful logins are remembered this long (reader apps send credentials on every request)
-# anonymous_user = "guest"  # OFF by default. Requests that send NO credentials act as this user, for reader apps
-#                           # that cannot log in. Wrong credentials are still refused. Give that user few roots
-#                           # and never adult = true, and do not expose this to the internet.
+page_size = 50              # entries on one page of a list
+# base_path = "/library"    # only if a proxy serves Pluteus under a path
+# auth_cache_seconds = 300  # how long Pluteus remembers a correct login of an app, in seconds
 
-# relay = false      # OFF by default. true: a radio station a browser cannot play directly (plain http on an https site, or a server that refuses the browser)
-#                    # goes through this server instead. Only for users with an upload folder; at most relay_streams_user streams per user and
-#                    # relay_streams_total in all are open at once (defaults 2 and 6). Uses the server's upload bandwidth.
-# cast = false       # OFF by default. true: play music and video on TVs and Chromecasts on your network. List them in [[cast_devices]] (end of this file).
-#                    # Needs the pychromecast library (pip install pychromecast). See docs/cast.md.
-# cast_media_base = "http://192.168.1.10:8100"   # how a device reaches this server: the computer's address on your network and the port. Without it the
-#                    # address the page was opened with is used, which a TV cannot reach when you opened it as localhost.
-# debug = false      # OFF by default. true: debug logging is on ALL the time (every request gets a line in the log: what was asked, who asked, why a login was
-#                    refused; never passwords, keys or cookie values). For a short look, use the admin page, Debug, instead: it switches itself off after 15 minutes.
-# relay_allow = ["192.168.1.99:9191"]   # hosts pluteus may fetch from even on your own network (a media server such as Dispatcharr on the same
-#                    machine), as exact "host:port" strings (no names with wildcards, no paths). Everything else on a private address stays refused.
-# relay_streams_user = 2
-# relay_streams_total = 6
-# relay_key = "a long passphrase"   # encrypts the stored logins and headers (Settings > My streams). Without it pluteus makes a key in the data folder
-#                                   # (relay.key): back that folder up, stored streams cannot be recovered without the key.
+# A user for requests without a login, for apps that cannot log in. A wrong password is still refused.
+# WARNING: Everyone who can reach the server can then read the folders of this user without a password. Do not use it on a server that
+# people can reach from the internet. Give the user few folders, and never adult = true.
+# anonymous_user = "guest"
 
-# opds_pse = true           # OPDS page-streaming links so Android comic apps can read a CBZ page by page; reads each
-#                           # comic's page list once per feed page (cached). Set false to turn off.
+# THE STREAM RELAY. With relay = true, Pluteus fetches a radio or TV stream that the browser cannot play directly, and sends it on.
+# It is for users with an upload folder. It uses the internet connection of the server. See docs/video.md.
+# relay = false
+# relay_streams_user = 2    # the most open streams for one user
+# relay_streams_total = 6   # the most open streams in all
+# Servers on your own network that Pluteus can fetch from, as exact "host:port". All other private addresses are refused.
+# WARNING: All users with an upload folder can then use the streams and playlists of these servers.
+# relay_allow = ["192.168.1.99:9191"]
+# The passphrase for the stored logins (Settings, My streams). Without it, Pluteus makes a key in the file relay.key in the data folder.
+# WARNING: Keep a copy of the passphrase or of relay.key. Without it, nobody can read the stored logins again.
+# relay_key = "a long passphrase"
 
-# show_all_files = true     # list and open every file (images, text, audio, video, anything). false = books-only server:
-#                           # only the types in `extensions` are listed or served. OPDS feeds always list books only.
-#                           # With true, data_dir / cache_dir / themes_dir and this config file must NOT be inside a root.
-# text_view_kb = 1024       # the text viewer shows at most this many KB of a file (the rest is a download)
+# CASTING. With cast = true, Pluteus can play on the TVs and Chromecasts in [[cast_devices]] (at the end of this file).
+# It needs the library pychromecast. See docs/cast.md.
+# cast = false
+# The address where a TV reaches Pluteus: this computer in your network, and the port. Without it, Pluteus uses the address of the open page.
+# A TV cannot use that address if you opened the page as localhost.
+# cast_media_base = "http://192.168.1.10:8080"
 
-# WHERE STATE LIVES. Set data_dir for a real install: it holds logins (sessions), reading progress, user
-# preferences and the hourly backups. Without it all of that is kept in memory and lost on every restart
-# (the server prints a warning). Keep it OUTSIDE the library folders. In Docker it is /data.
-# A relative path (data_dir = "data") is read from the folder this file is in, not from where Pluteus was started;
-# the same holds for cache_dir, themes_dir and uploads_dir. Then the whole settings folder can be moved or restored.
+# With debug = true, the log gets a line for every request: what was asked, who asked, and why a login was refused. It never holds passwords,
+# keys or cookies. For a short look, use the Debug tab of the admin page: it switches itself off after 15 minutes.
+# debug = false
+
+# Page streaming: comic apps can read a CBZ page by page, without a download. Set false to switch it off.
+# opds_pse = true
+
+# With true, the web site shows every file. With false, it shows only the types in "extensions" below. Reader apps always see only books and comics.
+# With true, the data folder, cache folder, themes folder and this file must be outside your libraries.
+# show_all_files = true
+# text_view_kb = 1024       # how much of a text file the viewer shows, in KB
+
+# THE DATA FOLDER. It holds logins, reading positions, settings of users, app keys, and daily backups. In Docker it is /data.
+# WARNING: Without data_dir, all of that is lost at every restart. Keep the folder outside your libraries, and keep it private.
+# A path that is not a full path (data_dir = "data") starts at the folder of this file (after version 0.9.30). So you can move the whole settings folder.
+# The same is true for cache_dir, themes_dir and uploads_dir.
 data_dir = 'D:\pluteus-data'
 
-# ADMIN PAGE (local network only). A web page on its OWN port for status, locks/known devices and users. Off unless
-# admin_port is set; needs at least one user with `admin = true`. Never route or forward this port to the internet
-# (a reverse proxy that routes only the main port does not expose it). In Docker use admin_host = "0.0.0.0" and publish
-# the port on the LAN address only.
+# THE ADMIN PAGE. It has its own port, and it is off without admin_port. A user with admin = true can sign in.
+# WARNING: Never open or forward this port to the internet. On that page a person can add users and share folders of this computer.
+# "127.0.0.1": only this computer can open the page. In Docker, use "0.0.0.0" and publish the port on the LAN address only.
 # admin_port = 8101
 # admin_host = "127.0.0.1"
-# The admin page links back to the normal site on the same host name. If the site is published under another port than
-# `port` (Docker: 8080 inside, 8100 outside), say which one:
+# The port of the web site for the link on the admin page, if it is not "port" (for example in Docker: 8080 inside, 8100 outside).
 # site_port = 8100
-# The Admin link in the top bar appears for an administrator who opens the site directly on the local network, never through a
-# proxy. If your LAN-only site sits behind a proxy (e.g. https://pluteus.lan), say where the admin page is and the link always shows
-# for administrators:
+# Administrators see an Admin link on the web site when they open it directly on the local network. If your site on the local network is
+# behind a proxy, write the address of the admin page here. Administrators then always see the link.
 # admin_url = "http://pluteus.lan:8101/"
 
-# LIBRARIES CAN BE ADDED ON THE ADMIN PAGE (Libraries tab), no file editing: type the folder or pick it with the folder picker. The
-# picker lists folders for a browser on the SAME computer (the Windows and Linux programs). In Docker, mount the folders in
-# docker-compose.yml and list a parent of them here to turn the picker on below it:
+# You can add libraries on the admin page (Libraries tab). Its folder picker works in a browser on the same computer.
+# In Docker, mount the folders first. Then write the folder above them here, to get the picker below it.
 # library_bases = ["/library"]
 
-# UPDATE AND SECURITY CHECK (opt-in, off by default). With update_check = true the admin page asks GitHub (api.github.com) once a
-# day, in the background, for the newest tag and the published security advisories of update_repo, and shows a green / yellow / red
-# dot beside the version. Nothing about your library or users is sent; GitHub sees this server's address. It never updates anything.
+# THE UPDATE CHECK. With true, the admin page asks GitHub about once a day for a new version and for security notices.
+# GitHub sees the address of this server. Pluteus sends nothing about your library or users, and it never installs an update.
 # update_check = true
 # update_repo = "Erlbon/pluteus"
 
-# The installed app (Android, Chrome: Install app) appears in the Share menu when uploads_dir is set. If Chrome cannot install the
-# app, try share_target = false (and restart): it leaves the share entry out of the manifest.
+# The installed app on Android shows in the Share menu if uploads_dir is set. If Chrome cannot install the app, try false.
 # share_target = true
 
-# MORE WAYS IN, all off until switched on (each needs an app key for the user: admin page, Users, Edit, Make a key):
-# subsonic = true            # Subsonic / OpenSubsonic API under /rest: music apps (Symfonium, Tempo, ...) and Android Auto through them
-# webdav = true              # read-only WebDAV under /dav: mount the library in Explorer, Finder, Android file managers, Kodi
-# kosync = true              # KOReader progress sync under /kosync
-# kobo = true                # Kobo sync under /kobo/<app key>: a Kobo's own reader gets your Read next list (see README)
-# thumbnails = true          # cover thumbnails: cover links in the OPDS feeds and the cover view of folders (needs Pillow, installed with pluteus)
+# MORE WAYS TO USE THE LIBRARY. All are off. Each user needs an app key: admin page, Users, Edit, Make a key.
+# subsonic = true            # music apps and Android Auto. See docs/music.md
+# webdav = true              # the library as a drive, read only. See docs/apps.md
+# kosync = true              # the reading position of KOReader. See docs/kobo.md
+# kobo = true                # sync with a Kobo e-reader. See docs/kobo.md
+# thumbnails = true          # covers in the folders and in reader apps
 
-# PERSONAL UPLOAD FOLDERS. Set uploads_dir and every user gets their own folder uploads_dir/<user name>, shown as the
-# top-level folder "uploads": upload, new folder, rename, delete. Nobody else sees it (not even other users with the
-# same roots) and it is never inside a library: you move files into the library yourself. Keep uploads_dir OUTSIDE
-# every root and outside data_dir. User names become folder names (letters, digits, space, - _ . only); give a user
-# `upload = false` to leave them out. The anonymous_user never gets one. Off when the line is missing.
+# UPLOAD FOLDERS. Each user gets a folder with their name in uploads_dir. On the web site it is the folder "uploads", and only that user sees it.
+# Users can upload, make folders, rename and delete there. Without uploads_dir there are no uploads.
+# WARNING: A file that a user deletes there is gone at once. It does not go to the Recycle Bin, and Pluteus keeps no copy.
+# Keep the folder outside your libraries and outside the data folder. For uploads, a user name can have only letters, digits, space and - _ .
+# To leave a user out, set upload = false for that user.
 # uploads_dir = 'D:\pluteus-uploads'
-# upload_max_mb = 4096       # largest single file
-# upload_quota_mb = 0        # most one user may keep; 0 = no limit (the disk is also kept 512 MB from full)
+# upload_max_mb = 4096       # the largest file, in MB
+# upload_quota_mb = 0        # how much one user can store, in MB. 0 = no limit. Pluteus always keeps 512 MB of the disk free.
 
-# Look and sessions. Themes are folders of CSS under themes_dir (built-in: default, sepia, night, northernlights).
-# theme = "default"          # the theme for the login page and for users who have not chosen one
-# themes_dir = 'D:\pluteus-themes'
-# session_days = 30          # how long a browser stays signed in
-# cookie_secure = "auto"     # "auto" (follow the request), "always" or "never". Use "always" behind HTTPS.
-# trust_proxy = false        # true ONLY behind a reverse proxy you control (Caddy, nginx): then X-Forwarded-For /
-#                            # X-Forwarded-Proto are believed, for the client address and the secure-cookie decision.
-# allowed_hosts = ["books.example.org"]   # only if logins/uploads answer 403 behind your proxy: the proxy rewrites the
-#                            # Host header, so list the public host name the browser really uses (trust_proxy = true
-#                            # also accepts X-Forwarded-Host)
-# base_path = "/library"     # (see above) works whether or not the proxy strips the prefix
-# realm = "pluteus"         # the name shown in the browser's / app's login prompt
+# LOOK AND LOGIN
+# theme = "default"          # the theme of the login page and of users who chose none: default, sepia, night, northernlights
+# themes_dir = 'D:\pluteus-themes'   # a folder with your own themes
+# session_days = 30          # how long a browser stays signed in, in days
+# cookie_secure = "auto"     # "auto", "always" or "never". Use "always" behind HTTPS.
+# WARNING: Set trust_proxy = true only behind your own proxy (Caddy, nginx). Without one, a visitor can pretend to have another address.
+# trust_proxy = false
+# The public name of the site. You need it only if logins or uploads answer 403 behind your proxy.
+# allowed_hosts = ["books.example.org"]
+# realm = "pluteus"          # the name in the login window of the browser or app
 
-# EPUB metadata (title, authors, series, language, year) is read from inside each book, only for the
-# books on the page being shown, and cached in a disposable SQLite file (safe to delete at any time).
+# Pluteus reads the title, authors, series, language and year from inside each EPUB on the page. It keeps them in a cache, which you can delete at any time.
 # metadata = true
-# cache_dir = 'D:\pluteus-cache'   # where that cache lives; leave out to keep it in data_dir
+# cache_dir = 'D:\pluteus-cache'   # the folder of the cache. Without it, the cache is in data_dir.
 
-# Folder or file names to hide anywhere (case-insensitive), on top of the built-in list
-# (Recycle Bin, Thumbs.db, ...). Names starting with a dot are always hidden.
+# Folders and files that Pluteus never shows, on top of its own list (Recycle Bin, Thumbs.db ...). Capital letters make no difference.
+# Names that start with a dot are always hidden.
 exclude = ["_incoming", "_Quarantine", "_sort", "_Trash Folder", "_Thrash"]
 
-# File types that are listed and downloadable.
+# The types of books and comics. Without this line, Pluteus also lists .cbr, .cb7 and .cbt.
 extensions = [".epub", ".cbz", ".pdf"]
 
-# Leading numbers such as "3.23 - " or "0. " are removed from FOLDER display names
-# (sorting still uses the real name). Set to "" to show names untouched.
+# Pluteus does not show a number at the start of a folder name, such as "3.23 - " or "0. ". It still sorts by the number. Set "" to show it.
 # display_strip = '^\d+(?:\.\d+)*(?: - |\.\s+)'
 
-# A folder containing a file with this name (and everything below it) is hidden from
-# users who do not have adult = true. Hidden folders answer 404, like missing ones.
+# MARKER FILES. Put an empty file with one of these names in a folder. It works for the folder and everything below it.
+# Only for users with adult = true:
 adult_marker = ".adult"
 
-# A folder with a file of this name (and everything below it) is only for users with admin = true. The file can stay
-# empty. Users named inside it (one name per line) may open it too. Everyone else gets 404.
+# Only for users with admin = true, and for users whose names are in the file (one name on each line):
 private_marker = ".private"
 
-# A folder with a file of this name is left out of listings and feeds (a direct link still works), except for any
-# users named inside it.
+# Not shown in lists, except to users whose names are in the file.
+# WARNING: This does not protect a folder. Users of the library can still open it with its address. Use .private to protect it.
 hidden_marker = ".hidden"
 
-# Folders to serve. The folder tree is read live from disk; nothing is indexed up front.
-# Names appear in URLs, so use letters, digits, - and _ only.
+# LIBRARIES. Each [[roots]] is one folder that Pluteus shows. The name can have letters, digits, - and _.
+# Pluteus only reads these folders, unless you set notes = "edit".
 [[roots]]
 name = "books"
 path = 'D:\Library\Books'
-# notes = "edit"           # users with the "notes" right may write a folder's note file (artist.md, author.md ...) into this library, for
-                           # everybody. Off by default; needs the folder mounted read-write. Without it notes are personal copies in the
-                           # user's upload folder (see docs/notes-format.md).
+# WARNING: With notes = "edit", users with the "notes" right can write, replace and delete the note files in this library (artist.md,
+# author.md ...). Pluteus keeps no older copy. Without it, notes are personal copies in the upload folder. See docs/notes-format.md.
+# notes = "edit"
 
 [[roots]]
 name = "comics"
 path = 'E:\Library\Comics'
 
-# Users. Manage them with the CLI instead of editing by hand:
-#   python -m pluteus user add NAME --config config.toml
-#   python -m pluteus user set NAME --adult | --roots books,comics | --password
-#   python -m pluteus user list | remove NAME
-# A running server picks up user changes within a few seconds.
+# USERS. The two users below are examples without a real password. Give alice a password, and remove guest:
+#   pluteus user set alice --password --admin --config config.toml
+#   pluteus user remove guest --config config.toml
+# More commands: pluteus user add NAME, pluteus user list. A running server uses the change within a few seconds.
+# WARNING: If you remove or rename a user here while Pluteus runs, it deletes the reading positions, bookmarks and lists of that name.
 [[users]]
 name = "alice"
 password_hash = "scrypt$16384$8$1$replace-with-output-of-hash-password"
 adult = true
-roots = ["*"]               # every root, also ones added later. WITHOUT a roots list a user may open NO folders.
+roots = ["*"]               # all libraries, also new ones. Without a roots line, a user sees nothing.
 
 [[users]]
 name = "guest"
 password_hash = "scrypt$16384$8$1$replace-with-output-of-hash-password"
-roots = ["books"]           # only these roots; ["*"] = every root; no list = none
-# upload = false            # no personal upload folder for this user (when uploads_dir is set)
-# notes = true              # may write shared notes into libraries that have notes = "edit"
-# admin = true              # may sign in to the admin page (needs admin_port). Off by default.
+roots = ["books"]           # only these libraries
+# upload = false            # no upload folder for this user
+# notes = true              # can write shared notes in libraries with notes = "edit"
+# admin = true              # can use the admin page, and sees all private folders
 
-# A server user is another Pluteus server that may read this one (linked libraries, in progress). It has no password and can never sign in
-# on the site or the admin page: it only gets a read-only key, shown on the admin page's Users tab as a row you can revoke.
-# Add and remove server users on the admin page's Users tab (it writes this block); change the rights of an existing one here.
-# The key is made by an invite: "Make an invite" on its row, pasted on the other server under Linked servers. Nobody copies the key.
-# It reads through /link/v1 and sees only your own libraries, as far as you allow here. There is no upload, admin or notes for it.
+# SERVER USERS. A server user is another Pluteus server that can read this one (linked libraries, not finished yet). It has no password and cannot
+# sign in. Add and remove server users on the Users tab of the admin page. To change the rights of one, change them here.
+# "Make an invite" on the Users tab makes the key. Paste the invite on the other server, under Linked servers.
 # [[server_users]]
 # name = "phone"
-# roots = ["books"]         # the libraries it may open; no list = none. ["*"] = every library, also ones added later
-# adult = false             # true: it is sent folders marked .adult (marked as adult in what it is sent)
-# video = false             # true: it is sent video files too. Off unless you switch it on: a film does not suit a link
+# roots = ["books"]         # the libraries it can read. ["*"] = all, also new ones. No list = none.
+# adult = false             # true: it also gets the folders with the .adult marker
+# video = false             # true: it also gets video files
 
-# A TV or Chromecast on your network (docs/cast.md). Needs cast = true above. Listed by address: discovery does not pass through Docker Desktop on Windows.
+# A TV OR CHROMECAST in your network. It needs cast = true above. See docs/cast.md.
 # [[cast_devices]]
 # name = "Living room"
 # address = "192.168.1.50"   # give the TV a fixed address in your router
-# users = ["alice"]          # who may cast here; leave out for every signed-in user
+# users = ["alice"]          # who can cast here. Leave it out for every signed-in user.

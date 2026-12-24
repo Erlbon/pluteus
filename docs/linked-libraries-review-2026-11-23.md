@@ -8,7 +8,7 @@ continue from the last pluteus question (84).
 **How it was checked.** Read roadmap item 7 with its research notes, `fs.py` (the library: `roots_for`, `list_dir`, `file_info`),
 `webdav.py`, `auth.py`, `state.py` (app keys), `vault.py`, `config.py` (users) and the modules that open files (`cbz.py`, `ziputil.py`,
 `mediainfo.py`, `meta.py`, the office and text viewers, `thumbs.py`). The phone facts come from the earlier research for the Termux
-guide (`C:\Temp\Claude\pluteus-android\termux-guide.md`). Claims about other products marked "from knowledge" were not checked
+guide. Claims about other products marked "from knowledge" were not checked
 live today.
 
 **Left out on purpose:** your two decisions in item 7 stand (shared servers are a separate kind of folder; special remote-server
@@ -118,7 +118,7 @@ should come after linking your own. Progress that splits between servers is the 
 
 ### 95. Treat a lost phone as a lost key
 - **What:** the phone keeps the key to the home server (sealed in its vault), and phones get lost.
-- **Why:** your laptop-gone rule applies: whoever has the device must not keep access. The key is read-only and revocable, which limits
+- **Why:** whoever has the device must not keep access. The key is read-only and revocable, which limits
   the damage, but only if revoking it is quick and obvious.
 - **Fix/Where:** on the sharing side, each linked server is a row on the admin page with "last seen" and one Revoke button. The key is
   read-only, one per linked server, and stored hashed on the sharing side (research notes in item 7).
@@ -128,9 +128,9 @@ should come after linking your own. Progress that splits between servers is the 
 
 ### 96. The phone as a portable proxy is fragile; consider a travel router for that job
 - **What:** the proxy job (devices without Tailscale reach Home through a box you carry) needs a box that is always on, survives
-  battery management, works on hotel Wi-Fi, and makes its own Wi-Fi network. The phone fights on all four: Android and Asus kill
+  battery management, works on hotel Wi-Fi, and makes its own Wi-Fi network. The phone fights on all four: Android and the phone's maker kill
   background apps, Termux needs care to survive restarts, guest networks often block devices from reaching each other, and Wi-Fi plus
-  hotspot at once without a SIM is uncertain on the Zenfone 9.
+  hotspot at once without a SIM is uncertain on the test phone.
 - **Why:** a small travel router that runs Tailscale itself (GL.iNet models do, from knowledge, not checked today) makes its own Wi-Fi
   network, connects to the hotel's, and passes the home library to every device on it, with nothing to keep alive. That needs no pluteus
   feature at all.
