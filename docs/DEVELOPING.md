@@ -83,7 +83,8 @@ The tests that drive a real browser (`tests/*_browser.py`: the readers, the play
 
 ## Builds and releases
 
-**A release.** Push a tag such as `v0.5.0`. It must equal "v" and the version in `pluteus/__init__.py`, and `pluteus/CHANGELOG.md` needs a `## 0.5.0` section. The release workflow
+**A release.** Change the version in `pluteus/__init__.py` and `pyproject.toml`, and give `pluteus/CHANGELOG.md` a section for it, such as `## 0.5.0 - 2026-01-31`. When this
+reaches `main`, `.github/workflows/tag.yml` makes the tag `v0.5.0` and starts the release workflow. You can also push the tag yourself. The release workflow
 builds and tests the Windows and Linux programs, and publishes them only when both builds pass. The comments in `.github/workflows/release.yml` tell more.
 
 **Pinned builds.** The downloads and the Docker image are built from exact files:

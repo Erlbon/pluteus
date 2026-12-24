@@ -1,0 +1,36 @@
+name: Tag a new version
+
+# A new version number in pluteus/__init__.py that reaches main becomes a release: this makes the tag and starts
+# release.yml for it, which builds, tests and publishes. (A tag made by a workflow does not start release.yml by itself.)
+# If that run fails, start it again: Actions > Release > Run workflow, with the tag.
+
+on:
+  push:
+    branches: [main]
+    paths: [pluteus/__init__.py]
+
+permissions:
+  contents: write     # make the tag
+  actions: write      # start release.yml
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the tag and start the release
+        run: |
+          version=$(sed -nE 's/^__version__ = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' pluteus/__init__.py)
+          [ -n "$version" ] || { echo "no version in pluteus/__init__.py"; exit 1; }
+          grep -q "^## $version " pluteus/CHANGELOG.md || { echo "pluteus/CHANGELOG.md has no section for $version"; exit 1; }
+          if [ "$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq "any(.[]; .ref == \"refs/tags/v$version\")")" = true ]; then
+            echo "v$version exists already"; exit 0
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$version" -f sha="$GITHUB_SHA" --silent
+          gh workflow run release.yml --ref main -f tag="v$version"
