@@ -46,8 +46,21 @@ each reader keeps their own rights. Neither side alone does anything.
 - A request without a name is the guest, as before. Someone who signed in nowhere (`anonymous_user`) is never named, so they read as the guest.
 - The request is answered as that user, **limited by the link as well**: only the libraries both allow, the adult right only when both have it. Video stays the link's own switch.
 - An administrator reads as an ordinary user. A `.private` folder that names nobody stays closed through a link, and one that names the reader opens for them.
-- The key still only reads. Naming a user adds no way to write, upload or open the admin page, and the place in a linked book is still kept on the reading server.
+- The key reads, and writes **one thing only**: the named reader's place in a book (`PUT /link/v1/progress/...`). Naming a user adds no way to upload, change a file,
+  a setting or a user, or open the admin page.
+  - It is refused (403, `no-reader`) when the call names nobody, and (as above) when the link is not trusted or the name is no user here. A guest link writes nothing.
+  - It is allowed only for a book that reader may open here: the same check as the site's own place (`lib.file_info`), with the reader's rights cut down by the link. A book
+    in an adult folder, in a library the link or the reader does not have, in a `.private` folder that does not name the reader, or a video the link does not carry gives 404.
+  - It is stored under that reader's name, in one step: a place is kept only when this server has none that is as new (the one saved last wins), a time in the future counts
+    as now, and a finished book leaves the reader's "Read next" list. The locator is text of up to 2048 characters and the percent a number; a larger body is refused.
+  - On the reading server a place goes over only for a link marked on this side too. It is saved there first, so a server that is down costs nothing. A place the other server
+    did not take is sent again every 30 seconds by one small thread, until it is taken. A refusal that another try would not change (no such user, book or key) is not tried again.
+    A place saved before the link was trusted goes over when its book is next opened, and only if it is newer than the other server's; the thread never sends those.
+    Switching the tick off deletes nothing over there.
+  - A place that comes back from the other server is checked like all else (text up to 2048 characters, a number from 0 to 1, a time cut to now) before it is kept.
+  - The two servers' clocks decide which place is newer: keep them right (a time server), or an older place can win when two readings are minutes apart.
 - If the key leaks, the thief can name any user of the sharing server and read what that user may read there, within what the link allows, until the key is revoked.
+  It can also write that user's place in any book the user may open there (and so spoil a place, but change nothing else).
   The sharing server cannot tell the difference, so give a trusted link only the libraries and adult right you would give that guest anyway.
 - The same name on both servers is the same reader (card 97), and the reading server alone decides who carries a name. Whoever administers the reading server can add a user
   with any name and read as that user here, within the link's limits. Mark only a server whose administrators you trust as you trust this one's.
@@ -76,7 +89,7 @@ is never followed.
 - Everyone who sees it reads as one guest of the other server, unless the link is a trusted one (above). So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
 - The other server's answers are not trusted. File names, book details and page counts are checked on the way in. A download is passed through with only a few of its headers taken, in a fixed form. Its type is always `application/octet-stream`, the file name is made here, and `X-Content-Type-Options: nosniff` is added. A cover or a comic page keeps its type only if it is a plain picture type.
 - Of the browser's request headers only `Range`, `If-Range` and `If-None-Match` go on. The key goes only to the address the administrator linked.
-- The place in a linked book is kept here, per user, and never sent to the other server. A place can be saved only for a book the user opened. The adult mark of the book's folder is stored with it, because the home page asks no other server: a user without the adult right, or no longer ticked, does not see the book on the home page and cannot read or write its place. If the other server marks a folder later, the title leaves the home page when the user next tries to open the book.
+- The place in a linked book is kept here, per user, and is sent to the other server only on a trusted link (above). A place can be saved only for a book the user opened. The adult mark of the book's folder is stored with it, because the home page asks no other server: a user without the adult right, or no longer ticked, does not see the book on the home page and cannot read or write its place. If the other server marks a folder later, the title leaves the home page when the user next tries to open the book.
 
 ## The shared anonymous login
 

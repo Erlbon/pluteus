@@ -118,7 +118,7 @@ def test_every_unsafe_site_route_refuses_another_website(site):
         seen += 1
         for who, client, extra in (("cookie", me, {}), ("basic", fetched, basic("alice", "pw-alice"))):
             r = client.request(method, fill(path), content="name=x", headers={**FORM, **EVIL, **extra})
-            if r.status_code != 403:
+            if r.status_code != 403 and not (path.startswith("/link/v1/") and r.status_code == 401):      # a link key is the only login there: a cookie or Basic login opens nothing
                 crossed.append("%s %s (%s) -> %d" % (method, path, who, r.status_code))
     assert seen > 25
     assert not crossed, "an unsafe request from another website was not refused with 403:\n" + "\n".join(crossed)
