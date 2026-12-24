@@ -111,12 +111,14 @@ changed. See [Notes](notes-format.md#who-can-write-a-note).
 Here you add users, change passwords, choose folders and rights, make app keys, and remove users. A change works within a few seconds. You
 cannot remove yourself or the last administrator. See [Users and access](users-and-access.md).
 
-The tab also has **Server users** and **Linked servers**. With them, two Pluteus servers can connect to each other. This part is not finished:
-a linked server does not show its folders yet.
+The tab also has **Server users** and **Linked servers**. With them, two Pluteus servers can connect to each other. A linked server's folders show
+on the home page of the users you tick. The place in a linked book is not kept yet.
 
 1. On the server that shares, add a server user and choose its libraries.
 2. Select **Make an invite** and copy the code. It works once, for ten minutes.
 3. On the other server, select **Paste an invite** and paste the code.
+4. Under **Seen by**, tick the users who may open that server's folders, or **Everyone**, then select **Save**. Nobody sees a linked server until you do.
+   Everyone you tick reads as one guest of the other server, so adult folders still go only to users with the adult right here.
 
 > [!WARNING]
 > Give an invite only to the administrator of the other server. A person with the code can read the libraries of that server user.

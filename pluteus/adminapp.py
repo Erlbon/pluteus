@@ -336,7 +336,7 @@ def create_admin_app(main_app) -> Starlette:
         return HTMLResponse(adminweb.users_page(ctx, model.users(), model.root_names(), me, flash, error,
                                                 keys=state.appkey_users(), new_key=new_key,
                                                 address=address, server_users=model.server_users(), link_keys=state.link_keys(),
-                                                invite=invite, linked=state.linked_list()), status_code)
+                                                invite=invite, linked=state.linked_list(), linked_seen=state.linked_seen_all()), status_code)
 
     @guarded
     async def users(request, user):
@@ -511,6 +511,19 @@ def create_admin_app(main_app) -> Starlette:
         return done("/users", "linked")
 
     @guarded
+    async def linked_seen(request, user):
+        """Who sees a linked server's folders: the ticked users, or everyone."""
+        form = await form_of(request)
+        name = _first(form, "name")
+        if name not in state.linked_list():
+            return PlainTextResponse("No such linked server.", 400)
+        known = {u.name for u in AdminModel(config_path).users()} if config_path else set()
+        ticked = [u for u in form.get("user", []) if u in known] + ([state.EVERYONE] if "everyone" in form else [])
+        await run_in_threadpool(state.linked_seen_set, name, ticked)
+        log.info("admin %s: linked server %r is seen by %d tick(s)", user.name, name[:40], len(ticked))
+        return done("/users", "linkedseen")
+
+    @guarded
     async def unlink_server(request, user):
         name = _first(await form_of(request), "name")
         await run_in_threadpool(state.linked_delete, name)
@@ -586,6 +599,7 @@ def create_admin_app(main_app) -> Starlette:
         Route("/users/server/add", add_server_user, methods=["POST"]), Route("/users/server/remove", remove_server_user, methods=["POST"]),
         Route("/users/server/invite", make_invite, methods=["POST"]),
         Route("/users/linked", link_server, methods=["POST"]),
+        Route("/users/linked/seen", linked_seen, methods=["POST"]),
         Route("/users/linked/remove", unlink_server, methods=["POST"]),
         Route("/", status), Route("/about", about), Route("/logout", logout, methods=["POST"]), Route("/security", security),
         Route("/libraries", libraries), Route("/libraries/add", library_add, methods=["POST"]),

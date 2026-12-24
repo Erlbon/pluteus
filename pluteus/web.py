@@ -36,6 +36,7 @@ class Ctx:
     view: str = "list"           # how a folder is shown: "list" (rows) or "grid" (covers)
     thumbs: bool = False         # thumbnails are switched on (thumbnails = true): the cover view and its switches exist
     tap_turn: str = "topbottom"  # a tap in the readers turns the page by "topbottom" (upper part back, the rest forward) or "leftright"
+    linked: str = ""             # the name of the linked server when its folder is shown: no shelves, OPDS link or Play all, and its name in the crumbs
 
 
 def layout(title: str, body: str, ctx: Ctx, *, head: str = "", scripts: tuple = (), bar: bool = True,
@@ -162,7 +163,8 @@ def _shelf_box(title: str, items: list, movable: bool) -> str:
 
 
 def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: list | None = None,
-               favourites: list | None = None, stations: list | None = None) -> str:
+               favourites: list | None = None, stations: list | None = None, linked: list | None = None) -> str:
+    """linked: (name, what this server last saw of it) of each linked server this user sees; no call is made to draw it."""
     items = "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s</a></li>"
                     % (escape(ctx.urls.browse(r.name)), UPLOADS_ICON if r.name == "uploads" else ROOT_ICON, escape(r.name))
                     for r in roots)
@@ -192,12 +194,32 @@ def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: lis
         cont = ("<section class='pl-card pl-home-box' aria-label='%s'><h2>%s</h2>"
                 "<ul class='pl-list pl-recent'>%s</ul></section>" % (RECENT_TITLE, RECENT_TITLE, rows))
     cont += _shelf_box("Read next", read_next or [], True) + _shelf_box("Favourites", favourites or [], False)
+    others = ("<section class='pl-card pl-home-box' aria-label='Linked servers'><h2>Linked servers</h2><ul class='pl-list pl-roots'>%s</ul></section>"
+              % "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s"
+                        "<span class='pl-muted pl-live-count'>%s</span></a></li>" % (escape(ctx.urls.linked(name)), ROOT_ICON, escape(name), escape(note))
+                        for name, note in linked)) if linked else ""
     body = ("<main class='pl-main'><h1>File Library</h1>%s%s"
             "<section class='pl-card pl-home-box' aria-label='Browse'><h2>Browse</h2>"
-            "<ul class='pl-list pl-roots'>%s</ul></section>"
+            "<ul class='pl-list pl-roots'>%s</ul></section>%s"
             "<p class='pl-muted pl-foot'><a href='%s'>OPDS feed</a> for reader apps &middot; pluteus %s</p></main>"
-            % (live, cont, items, escape(ctx.urls.opds()), escape(__version__)))
+            % (live, cont, items, others, escape(ctx.urls.opds()), escape(__version__)))
     return layout("File Library", body, ctx, scripts=(ctx.urls.static("shelf.js"),) if (read_next or favourites) else ())
+
+
+def linked_page(ctx: Ctx, server: str, libraries: list | None = None, problem: str = "", note: str = "") -> str:
+    """A linked server's own page: its libraries (names), or `problem` in words when it cannot be shown. `note`: a line of what is known of it."""
+    u = ctx.urls
+    if problem:
+        content = "<p class='pl-flash' role='alert'>%s</p>" % escape(problem)
+    elif libraries:
+        content = "<ul class='pl-list pl-roots'>%s</ul>" % "".join(
+            "<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s</a></li>"
+            % (escape(u.browse(name)), ROOT_ICON, escape(name)) for name in libraries)
+    else:
+        content = "<p class='pl-muted'>This server shares no folders with this one.</p>"
+    body = ("<main class='pl-main'><div class='pl-crumbs'><a href='%s'>File Library</a></div><h1>%s</h1>%s%s</main>"
+            % (escape(u.home()), escape(server), content, ("<p class='pl-muted'>%s</p>" % escape(note)) if note else ""))
+    return layout(server, body, ctx)
 
 
 def _book_label(entry, meta: dict) -> str:
@@ -297,8 +319,12 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
     progress = progress or {}
     shelves = shelves or {}
     urls = ctx.urls
+    shelf = (lambda *_: "") if ctx.linked else _shelf_buttons                # a linked server's books have no shelves here
     crumbs = ["<a href='%s'>File Library</a>" % escape(urls.home()),
               "<a href='%s'>%s</a>" % (escape(urls.browse(root)), escape(root))]
+    top_url, top_name = (urls.linked(ctx.linked), ctx.linked) if ctx.linked else (urls.home(), "File Library")
+    if ctx.linked:
+        crumbs.insert(1, "<a href='%s'>%s</a>" % (escape(top_url), escape(top_name)))
     for i, seg in enumerate(parts):
         crumbs.append("<a href='%s'>%s</a>" % (escape(urls.browse(root, parts[:i + 1])), escape(seg)))
     # The first row goes one level up, with the same big button as the download buttons below it (a thumb on a phone finds it
@@ -306,7 +332,7 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
     if parts:
         up_url, up_name = urls.browse(root, parts[:-1]), (parts[-2] if len(parts) > 1 else root)
     else:
-        up_url, up_name = urls.home(), "File Library"
+        up_url, up_name = top_url, top_name
     rows = ["<li class='pl-row pl-file pl-up'>"
             "<a class='pl-dl' href='%s' title='Up one folder' aria-label='Up one folder, to %s'><span class='pl-icon pl-i-back'></span></a>"
             "<a class='pl-title' href='%s'><span class='pl-title-text'>Up: %s</span></a></li>"
@@ -316,7 +342,7 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
             # The whole row is the link: a big target for a thumb.
             rows.append("<li class='pl-row pl-folder'><a class='pl-title' href='%s'><span class='pl-kind'>%s</span>%s</a>%s%s</li>"
                         % (escape(urls.browse(root, e.parts)), ROOT_ICON, escape(e.display),
-                           _shelf_buttons(urls, root, e.parts, shelves.get("/".join(e.parts), [])),
+                           shelf(urls, root, e.parts, shelves.get("/".join(e.parts), [])),
                            _row_actions(urls, root, e.parts, e.name) if writable else ""))
             continue
         label = _book_label(e, metas.get(e.path, {}))
@@ -338,7 +364,7 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
                     % (escape(urls.download(root, e.parts)), escape(e.name), escape(open_url),
                        kind_icon(kinds.kind_of(e.name)), label, badge,
                        _size(e.size), time.strftime("%Y-%m-%d", time.localtime(e.mtime)),
-                       _shelf_buttons(urls, root, e.parts, shelves.get("/".join(e.parts), [])),
+                       shelf(urls, root, e.parts, shelves.get("/".join(e.parts), [])),
                        _row_actions(urls, root, e.parts, e.name) if writable else ""))
     here = urls.browse(root, parts)
     tiles = _tiles(ctx, root, entries, metas, progress, shelves, folder_covers) if ctx.view == "grid" else []
@@ -356,7 +382,7 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
             % ("" if grid else " class='pl-sort-on'", escape(here + _query(sort, desc, 1, "list")),
                " class='pl-sort-on'" if grid else "", escape(here + _query(sort, desc, 1, "grid")))) if (total > 1 and ctx.thumbs) else ""
     note = "<p class='pl-flash' role='status'>%s</p>" % escape(flash) if flash else ""
-    if not parts and not total:
+    if not parts and not total and not ctx.linked:
         # in Docker a drive that was not there when the container started is mounted as an empty folder: say so, a bare "0 items" hides it
         note += ("<p class='pl-flash' role='status'>This library is empty. If it should not be, its drive may not be reachable by the "
                  "server; an administrator can check the Libraries page of the admin site.</p>")
@@ -364,15 +390,16 @@ def listing_page(root: str, parts: tuple, entries: list, page: int, pages: int, 
     links = note_links or {}
     picture = ("<img class='pl-folder-cover' src='%s' alt='Cover of this folder' loading='lazy'>" % escape(cover_url)
                if cover_url else "")
-    body = ("<main class='pl-main' data-queue='%s'><div class='pl-crumbs'>%s</div>%s<h1>%s</h1><div class='pl-muted'>%d items &middot; "
-            "<a href='%s'>OPDS</a>%s</div>%s%s<ul class='%s'>%s</ul>%s</main>"
-            % (escape(urls.api("queue", root, parts)), " / ".join(crumbs), picture, escape(title), total, escape(urls.opds(root, parts)),
+    queue_attr = "" if ctx.linked else " data-queue='%s'" % escape(urls.api("queue", root, parts))
+    opds_link = "" if ctx.linked else " &middot; <a href='%s'>OPDS</a>" % escape(urls.opds(root, parts))
+    body = ("<main class='pl-main'%s><div class='pl-crumbs'>%s</div>%s<h1>%s</h1><div class='pl-muted'>%d items%s%s</div>%s%s<ul class='%s'>%s</ul>%s</main>"
+            % (queue_attr, " / ".join(crumbs), picture, escape(title), total, opds_link,
                (" &middot; <a href='%s'>Add a note</a>" % escape(links["add"])) if links.get("add") else "",
                note + forms, bar + pager, "pl-list pl-grid" if grid else "pl-list", "".join(tiles if grid else rows),
                pager + (("<div class='pl-notes-lazy' id='folder-notes' data-src='%s'></div>" % escape(note_lazy)) if note_lazy else "")))
     scripts = (((urls.static("uploads.js"),) if writable else ()) + ((urls.static("grid.js"),) if grid else ())
                + ((urls.static("notes-lazy.js"),) if note_lazy else ())
-               + (urls.static("shelf.js"), urls.static("queue.js")))
+               + (() if ctx.linked else (urls.static("shelf.js"), urls.static("queue.js"))))
     return layout(title, body, ctx, scripts=scripts)
 
 
@@ -436,6 +463,7 @@ def _tiles(ctx: Ctx, root: str, entries: list, metas: dict, progress: dict, shel
     """The cover view: one tile per entry, a picture (a cover when the file has one, else its type icon) over the title.
     A folder tile shows the folder's own picture (cover.jpg, folder.jpg ...) when it has one: folder_covers holds the "/"-joined parts."""
     urls, out = ctx.urls, []
+    shelf = (lambda *_: "") if ctx.linked else _shelf_buttons
     for e in entries:
         if e.is_dir:
             art = ROOT_ICON
@@ -445,7 +473,7 @@ def _tiles(ctx: Ctx, root: str, entries: list, metas: dict, progress: dict, shel
             out.append("<li class='pl-tile pl-tile-folder'><a href='%s'><span class='pl-tile-art'>%s</span>"
                        "<span class='pl-tile-name'>%s</span></a>%s</li>"
                        % (escape(urls.browse(root, e.parts)), art, escape(e.display),
-                          _shelf_buttons(urls, root, e.parts, (shelves or {}).get("/".join(e.parts), []))))
+                          shelf(urls, root, e.parts, (shelves or {}).get("/".join(e.parts), []))))
             continue
         kind = kinds.kind_of(e.name)
         if not ctx.readers:
@@ -455,7 +483,7 @@ def _tiles(ctx: Ctx, root: str, entries: list, metas: dict, progress: dict, shel
         else:
             open_url = urls.view(root, e.parts)
         art = kind_icon(kind)
-        if kind == "text" and radio.is_radio_file(e.name) and radio.find_logo(e.path):         # a station file with its logo beside it
+        if kind == "text" and not ctx.linked and radio.is_radio_file(e.name) and radio.find_logo(e.path):     # a station file with its logo beside it
             art = ("<img class='pl-tile-img pl-logo-img' src='%s' alt='' loading='lazy'><span class='pl-tile-fallback'>%s</span>"
                    % (escape(urls.cover(root, e.parts)), art))
         elif kind in COVER_KINDS:
@@ -467,7 +495,7 @@ def _tiles(ctx: Ctx, root: str, entries: list, metas: dict, progress: dict, shel
         out.append("<li class='pl-tile'><a href='%s' title='%s'><span class='pl-tile-art'>%s%s</span>"
                    "<span class='pl-tile-name'>%s</span></a>%s</li>"
                    % (escape(open_url), escape(e.name), art, badge, label,
-                      _shelf_buttons(urls, root, e.parts, (shelves or {}).get("/".join(e.parts), []))))
+                      shelf(urls, root, e.parts, (shelves or {}).get("/".join(e.parts), []))))
     return out
 
 

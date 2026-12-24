@@ -204,26 +204,37 @@ def test_an_invite_for_a_server_user_taken_out_of_the_file_gives_nothing(setup):
 ADMIN = {**basic("alice", "pw-alice"), "origin": "http://testserver", "content-type": "application/x-www-form-urlencoded"}
 
 
-def server(tmp_path, name, extra="", reload_interval=0.0):
-    """A whole pluteus server in its own folder with its own data folder: (app, the site, its admin page)."""
+def server(tmp_path, name, extra="", reload_interval=0.0, options=""):
+    """A whole pluteus server in its own folder with its own data folder: (app, the site, its admin page). options: more lines for [server]."""
     folder = tmp_path / name
     (folder / "books").mkdir(parents=True)
     (folder / "books" / "a.txt").write_bytes(b"words")
     path = folder / "config.toml"
-    path.write_text('[server]\nport = 8080\nadmin_port = 8101\ndata_dir = "%s"\n\n[[roots]]\nname = "books"\npath = "%s"\n\n'
+    path.write_text('[server]\nport = 8080\nadmin_port = 8101\ndata_dir = "%s"\n%s\n[[roots]]\nname = "books"\npath = "%s"\n\n'
                     '[[users]]\nname = "alice"\npassword_hash = "%s"\nroots = ["*"]\nadmin = true\n\n%s'
-                    % (str(folder / "data").replace("\\", "/"), str(folder / "books").replace("\\", "/"), hash_password("pw-alice", n=2 ** 4), extra),
+                    % (str(folder / "data").replace("\\", "/"), options, str(folder / "books").replace("\\", "/"), hash_password("pw-alice", n=2 ** 4), extra),
                     encoding="utf-8", newline="")
     app = create_app(load_config(str(path)), config_path=str(path), reload_interval=reload_interval)
     return app, TestClient(app), TestClient(create_admin_app(app), follow_redirects=False)
 
 
 def link_to(monkeypatch, sharing_site):
-    """The receiving server's outgoing calls go to the sharing server's own test client: two servers in one process (card 88)."""
+    """The receiving server's outgoing calls go to the sharing server's own test client: two servers in one process (card 88).
+    Returns the list of calls made: ("GET", path) for a small answer, ("STREAM", path, the headers passed on) for a file."""
+    calls = []
+
     def send(address, method, path, key="", body=None):
+        calls.append((method, path))
         answer = sharing_site.request(method, path, headers=bearer(key) if key else {}, json=body)
         return answer.status_code, answer.content
+
+    def stream(address, path, key, headers=None):
+        calls.append(("STREAM", path, dict(headers or {})))
+        answer = sharing_site.get(path, headers={**bearer(key), **(headers or {})})
+        return linkclient.Stream(answer.status_code, dict(answer.headers), (piece for piece in [answer.content]), lambda: None)
     monkeypatch.setattr(linkclient, "send", send)
+    monkeypatch.setattr(linkclient, "stream", stream)
+    return calls
 
 
 def test_two_servers_swap_the_key_through_an_invite_and_nobody_sees_or_keeps_it_in_clear(tmp_path, monkeypatch, caplog):
@@ -333,8 +344,8 @@ def test_addresses_follow_the_rules_of_a_private_address_as_it_is_and_a_public_o
 
 
 def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says_when_a_server_is_down():
-    """The tests above replace send(); this one runs it against a real local server."""
-    seen = []
+    """The tests above replace send() and stream(); this one runs them against a real local server."""
+    seen, asked = [], []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def answer(self):
@@ -344,7 +355,8 @@ def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says
                 self.send_header("Location", "http://8.8.8.8/")
                 self.end_headers()
                 return
-            data = b'{"ok": true}'
+            data = b"x" * 150000 if self.path.endswith("/big") else b'{"ok": true}'
+            asked.append((self.headers.get("Range"), self.headers.get("Accept-Encoding")))
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -360,10 +372,182 @@ def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says
         assert linkclient.send(base, "POST", "/link/v1/accept", body={"code": "pli_x"}) == (200, b'{"ok": true}')
         assert linkclient.send(base, "GET", "/link/v1", key="plk_k")[0] == 200
         assert linkclient.send(base, "GET", "/moved")[0] == 302
+        assert len(linkclient.send(base, "GET", "/big", key="plk_k")[1]) == 150000                              # a folder page is bigger than 64 KB
+        got = linkclient.stream(base, "/big", "plk_k", {"range": "bytes=0-9"})
+        assert got.status == 200 and got.headers["content-length"] == "150000" and b"".join(got.body) == b"x" * 150000
+        got.close()
     finally:
         httpd.shutdown()
         httpd.server_close()
     assert seen == [("POST", "/pluteus/link/v1/accept", None, b'{"code": "pli_x"}'), ("GET", "/pluteus/link/v1", "Bearer plk_k", b""),
-                    ("GET", "/pluteus/moved", None, b"")]                                                       # the redirect's target was never asked
+                    ("GET", "/pluteus/moved", None, b""), ("GET", "/pluteus/big", "Bearer plk_k", b""),
+                    ("GET", "/pluteus/big", "Bearer plk_k", b"")]                                               # the redirect's target was never asked
+    assert asked[-1] == ("bytes=0-9", "identity")                                                                # what the caller asked for goes on, never a compressed answer
     with pytest.raises(linkclient.LinkError, match="cannot be reached"):
         linkclient.send(base, "GET", "/link/v1")
+
+
+# ---- step 4: a linked server's folders on the receiving server's site ------------------------------------------------------------------
+_HASH = hash_password("pw", n=2 ** 4)
+USERS = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = ["*"]\n%s\n' % (name, _HASH, extra)
+                for name, extra in (("reader", ""), ("grownup", "adult = true\n"), ("stranger", "")))
+
+
+def linked_pair(tmp_path, monkeypatch, options=""):
+    """(receiving app, its site, its admin page, the sharing site, the calls it makes): the receiving server is linked to the sharing one as
+    "Home" with the key of a server user who has the adult right there. Nobody is ticked yet."""
+    sharing, sharing_site, sharing_admin = server(tmp_path, "sharing", '[[server_users]]\nname = "lover"\nroots = ["books"]\nadult = true\n',
+                                                  options=options)
+    books = tmp_path / "sharing" / "books"
+    make_epub(str(books / "a.epub"), title="The Real Title", authors=("Good Author",))
+    make_cbz(books / "c.cbz", [("1.png", png((250, 0, 0))), ("2.png", png((0, 250, 0)))])
+    (books / "Adult Shelf").mkdir()
+    (books / "Adult Shelf" / ".adult").write_bytes(b"")
+    (books / "Adult Shelf" / "secret.epub").write_bytes(b"ADULT" * 10)
+    key = accept(sharing_site, invite_for(sharing_admin, "lover")).json()["key"]
+    receiving, site, admin = server(tmp_path, "receiving", USERS)
+    vlt = receiving.state.link_vault()
+    receiving.state.state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": key}, "linked", "Home"), vlt.key_id)
+    return receiving, site, admin, sharing_site, link_to(monkeypatch, sharing_site)
+
+
+def tick(admin, name, *users, everyone=False):
+    form = [("name", name)] + [("user", u) for u in users] + ([("everyone", "on")] if everyone else [])
+    return admin.post("/users/linked/seen", content=urlencode(form), headers=ADMIN)
+
+
+READER, GROWNUP, STRANGER = basic("reader", "pw"), basic("grownup", "pw"), basic("stranger", "pw")
+
+
+def test_a_ticked_user_sees_a_linked_servers_folders_and_anyone_else_gets_not_found_even_by_address(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch)
+    addresses = ["/linked/Home", "/linked/Home/browse/books", "/linked/Home/dl/books/a.txt", "/linked/Home/read/books/a.epub",
+                 "/linked/Home/cbz/books/c.cbz?page=0", "/linked/Home/thumb/books/c.cbz"]
+    for who in (READER, STRANGER):                                                                     # nobody is ticked at first
+        assert "Linked servers" not in site.get("/", headers=who).text
+        assert [site.get(a, headers=who).status_code for a in addresses] == [404] * len(addresses)
+    saved = tick(admin, "Home", "reader", "nobody-by-that-name")
+    assert saved.status_code == 303 and "linkedseen" in saved.headers["location"]
+    assert receiving.state.state.linked_seen_all() == {"Home": {"reader"}}                              # a name that is no user is not kept
+    home = site.get("/", headers=READER).text
+    assert "Linked servers" in home and "/linked/Home" in home and "not asked since this server started" in home
+    assert calls == []                                                                                  # the home page makes no call (118C)
+    assert "href='/linked/Home/browse/books'" in site.get("/linked/Home", headers=READER).text
+    page = site.get("/linked/Home/browse/books", headers=READER).text
+    assert "The Real Title" in page and "Adult Shelf" not in page                                      # the other server's book details arrive; the adult folder does not
+    assert "/linked/Home/read/books/a.epub" in page and "/linked/Home/read/books/c.cbz?pages=2" in page   # an EPUB and a comic open in the readers
+    assert "href='/linked/Home/dl/books/a.txt'" in page and "/linked/Home/read/books/a.txt" not in page  # anything else downloads
+    assert "pl-shelf" not in page and "data-queue" not in page and ">OPDS<" not in page                  # no shelves, no OPDS, no Play all for a linked book
+    assert site.get("/linked/Home/dl/books/a.txt", headers=READER).content == b"words"
+    assert [site.get(a, headers=STRANGER).status_code for a in addresses] == [404] * len(addresses)
+    assert tick(admin, "Home", everyone=True).status_code == 303
+    assert site.get("/linked/Home/browse/books", headers=STRANGER).status_code == 200                   # "Everyone" reaches a user who is not ticked
+    assert "Linked servers" in site.get("/", headers=STRANGER).text
+    assert tick(admin, "Home").status_code == 303
+    assert site.get("/linked/Home", headers=READER).status_code == 404                                  # unticked again
+
+
+def test_a_linked_servers_adult_folders_stay_hidden_from_a_user_without_the_right_also_by_address(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader", "grownup")
+    assert "Adult Shelf" not in site.get("/linked/Home/browse/books", headers=READER).text
+    assert "Adult Shelf" in site.get("/linked/Home/browse/books", headers=GROWNUP).text
+    inside, secret = "/linked/Home/browse/books/Adult%20Shelf", "Adult%20Shelf/secret.epub"
+    assert site.get(inside, headers=READER).status_code == 404 and site.get(inside, headers=GROWNUP).status_code == 200
+    for route in ("dl/books/%s", "read/books/%s", "thumb/books/%s", "cbz/books/%s?page=0"):                # a file in it, by its address
+        assert site.get("/linked/Home/" + route % secret, headers=READER).status_code == 404, route
+    assert not [c for c in calls if c[0] == "STREAM"]                                                      # the file itself was never asked for
+    assert site.get("/linked/Home/dl/books/" + secret, headers=GROWNUP).content == b"ADULT" * 10
+
+
+def test_a_server_that_does_not_answer_is_said_so_in_words_and_the_home_card_remembers_without_asking(tmp_path, monkeypatch):
+    receiving, site, admin, sharing_site, calls = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader")
+    assert site.get("/linked/Home", headers=READER).status_code == 200
+    assert "answered " in site.get("/", headers=READER).text
+
+    def down(*args, **kwargs):
+        raise linkclient.LinkError("testserver cannot be reached (ConnectionRefusedError).")
+    monkeypatch.setattr(linkclient, "send", down)
+    gone = site.get("/linked/Home/browse/books", headers=READER)
+    assert gone.status_code == 503 and "a.txt" not in gone.text                                         # never an empty list
+    assert "Not reachable since" in gone.text and "last answered" in gone.text and "tries again each time you open this page" in gone.text
+    made = len(calls)
+    card = site.get("/", headers=READER).text
+    assert "not reachable since" in card and "last answered" in card and len(calls) == made             # remembered, not asked
+    for status, said in ((404, "another version of Pluteus"), (401, "revoked at the other end")):
+        monkeypatch.setattr(linkclient, "send", lambda *a, _status=status, **k: (_status, b"nope"))
+        refused = site.get("/linked/Home", headers=READER)
+        assert refused.status_code == 502 and said in refused.text
+    link_to(monkeypatch, sharing_site)
+    assert site.get("/linked/Home", headers=READER).status_code == 200
+    assert "not reachable" not in site.get("/", headers=READER).text
+
+
+def test_a_download_streams_through_with_range_and_takes_only_safe_headers_from_the_other_server(tmp_path, monkeypatch):
+    receiving, site, admin, sharing_site, calls = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader")
+    address = "/linked/Home/dl/books/a.txt"
+    whole = site.get(address, headers=READER)
+    assert whole.status_code == 200 and whole.content == b"words" and whole.headers["accept-ranges"] == "bytes"
+    assert whole.headers["content-type"] == "application/octet-stream" and whole.headers["content-disposition"].startswith('attachment; filename="a.txt"')
+    part = site.get(address, headers={**READER, "Range": "bytes=1-2"})
+    assert part.status_code == 206 and part.content == b"or" and part.headers["content-range"] == "bytes 1-2/5"
+    assert site.get(address, headers={**READER, "If-None-Match": whole.headers["etag"]}).status_code == 304
+    assert site.get(address, headers={**READER, "Range": "bytes=99-"}).status_code == 416
+    passed = [c[2] for c in calls if c[0] == "STREAM" and c[1].endswith("a.txt")]
+    assert passed[1] == {"range": "bytes=1-2"} and set(passed[2]) == {"if-none-match"} and passed[0] == {}   # only these are passed on, and only when sent
+    real = linkclient.stream
+
+    def lying(*args, **kwargs):
+        got = real(*args, **kwargs)
+        got.headers.update({"content-type": "text/html", "content-disposition": "inline", "set-cookie": "a=b", "location": "http://elsewhere.invalid/"})
+        return got
+    monkeypatch.setattr(linkclient, "stream", lying)
+    lied = site.get(address, headers=READER)
+    assert lied.headers["content-type"] == "application/octet-stream" and lied.headers["content-disposition"].startswith("attachment")
+    assert "set-cookie" not in lied.headers and "location" not in lied.headers and lied.headers["x-content-type-options"] == "nosniff"
+
+
+def test_a_cover_passes_through_with_its_etag_and_a_304_and_covers_show_only_when_the_other_server_makes_them(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch, options="thumbnails = true\n")
+    tick(admin, "Home", "reader")
+    address = "/linked/Home/thumb/books/c.cbz?w=160"
+    cover = site.get(address, headers=READER)
+    assert cover.status_code == 200 and cover.headers["content-type"].startswith("image/") and cover.headers["cache-control"] == "private, max-age=86400"
+    assert site.get(address, headers={**READER, "If-None-Match": cover.headers["etag"]}).status_code == 304
+    assert "Covers" in site.get("/linked/Home/browse/books", headers=READER).text
+    assert "/linked/Home/thumb/books/c.cbz?w=320" in site.get("/linked/Home/browse/books?view=grid", headers=READER).text
+    receiving, site, admin, _, calls = linked_pair(tmp_path / "plain", monkeypatch)                          # a server with thumbnails off
+    tick(admin, "Home", "reader")
+    plain = site.get("/linked/Home/browse/books?view=grid", headers=READER).text
+    assert "Covers" not in plain and "thumb/books" not in plain
+
+
+def test_the_readers_open_a_linked_epub_and_comic_from_the_other_servers_files_and_nothing_is_saved(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader")
+    book = site.get("/linked/Home/read/books/a.epub", headers=READER).text
+    assert "data-book='/linked/Home/dl/books/a.epub'" in book and "data-progress='/linked/Home/api/progress/books/a.epub'" in book
+    comic = site.get("/linked/Home/read/books/c.cbz?pages=2", headers=READER).text
+    assert "data-pages='/linked/Home/cbz/books/c.cbz'" in comic and "data-count='2'" in comic
+    assert site.get("/linked/Home/cbz/books/c.cbz?page=1", headers=READER).content == png((0, 250, 0))
+    assert site.get("/linked/Home/api/progress/books/a.epub", headers=READER).status_code == 404         # "nothing saved": the readers open at the start
+    assert site.get("/linked/Home/read/books/c.cbz", headers=READER).status_code == 422                  # a comic whose page count is not known
+    assert site.get("/linked/Home/read/books/a.txt", headers=READER).status_code == 404                  # no reader for it
+    assert site.get("/linked/Home/cbz/books/c.cbz?page=x", headers=READER).status_code == 400
+
+
+def test_the_ticks_are_kept_with_the_link_and_go_with_it(tmp_path, monkeypatch):
+    receiving, site, admin, _, _ = linked_pair(tmp_path, monkeypatch)
+    state = receiving.state.state
+    assert "Seen by" in admin.get("/users", headers=basic("alice", "pw-alice")).text
+    tick(admin, "Home", "grownup", everyone=True)
+    page = admin.get("/users", headers=basic("alice", "pw-alice")).text
+    assert "name='everyone' checked" in page and "value='grownup' checked" in page and "value='reader' checked" not in page
+    assert tick(admin, "Nowhere", "reader").status_code == 400 and state.linked_seen_all() == {"Home": {"grownup", state.EVERYONE}}
+    admin.post("/users/linked/remove", content="name=Home", headers=ADMIN)
+    assert state.linked_seen_all() == {} and state.linked_names_for("grownup") == []
+    vlt = receiving.state.link_vault()
+    state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": "plk_x"}, "linked", "Home"), vlt.key_id)      # linked again under the same name
+    assert site.get("/linked/Home", headers=GROWNUP).status_code == 404                                    # nobody is ticked for the new link

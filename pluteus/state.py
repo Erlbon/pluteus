@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS linkkeys (
 CREATE TABLE IF NOT EXISTS linkinvites (username TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkedservers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS linkedseen (name TEXT NOT NULL, username TEXT NOT NULL, PRIMARY KEY (name, username));
 CREATE TABLE IF NOT EXISTS streams (username TEXT NOT NULL, name TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL,
     PRIMARY KEY (username, name));
 CREATE TABLE IF NOT EXISTS shelves (
@@ -272,7 +273,7 @@ class StateDB:
     # Every table that holds rows per user name. A name that leaves the configuration takes all of them with it, so a new
     # user who is later given the same name starts empty (purge_user). A new per-user table must be added here.
     USER_TABLES = ("sessions", "devices", "appkeys", "streams", "playqueue", "progress", "dismissed", "prefs", "shelves",
-                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state")
+                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen")
 
     def purge_user(self, username: str) -> int:
         """Delete everything kept for one user name: sessions and known devices, the app key, stored stream logins, the
@@ -382,7 +383,29 @@ class StateDB:
         return None if row is None else (row[0], bytes(row[1]), row[2])
 
     def linked_delete(self, name: str) -> int:
-        return self._write("DELETE FROM linkedservers WHERE name=?", (name,))
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM linkedseen WHERE name=?", (name,))
+            return self._db.execute("DELETE FROM linkedservers WHERE name=?", (name,)).rowcount
+
+    EVERYONE = ":everyone"          # in linkedseen.username: a user name has no colon (config.py), so it cannot be one
+
+    def linked_seen_set(self, name: str, usernames) -> None:
+        """Who sees the linked server `name` from the home page: these users (and EVERYONE for every user). Nobody until this is called."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM linkedseen WHERE name=?", (name,))
+            self._db.executemany("INSERT OR IGNORE INTO linkedseen VALUES (?,?)", [(name, u) for u in usernames])
+
+    def linked_seen_all(self) -> dict:
+        """{linked server name: set of the user names ticked for it (EVERYONE included)}."""
+        seen: dict = {}
+        for name, username in self._all("SELECT name, username FROM linkedseen"):
+            seen.setdefault(name, set()).add(username)
+        return seen
+
+    def linked_names_for(self, username: str) -> list:
+        """The linked servers this user sees, by name."""
+        return [r[0] for r in self._all("SELECT DISTINCT name FROM linkedseen WHERE username IN (?, ?) ORDER BY name COLLATE NOCASE",
+                                        (username, self.EVERYONE))]
 
     # ---- shelves: each user's "favourite" and "next" (read next) lists of files and folders ------------------------------------
     SHELVES = ("favourite", "next")
