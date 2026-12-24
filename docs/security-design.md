@@ -27,7 +27,30 @@ Only the SHA-256 of a server user's key and its first eight characters are store
 - `.private` folders stay closed unless the file names the server user.
 - A key made again or revoked on the admin page, or a server user taken out of the file, stops working at once.
 - The admin page's Users tab can add and remove a server user. It edits the entry in `config.toml` and keeps the comments.
-- Removing a server user also deletes its key and any invite not yet used. The rights of an existing server user are changed in the file.
+- Removing a server user also deletes its key and any invite not yet used. The rights of an existing server user are changed in the file. The one exception is the
+  `trusted` mark below, which the Users tab can change.
+
+### A trusted link: one of your own servers says who is reading
+
+By default every user of the other server reads here as the one server user, the guest. A link between servers you run yourself can be marked on both sides, and then
+each reader keeps their own rights. Neither side alone does anything.
+
+- **Here, on the server that shares:** `trusted = true` on the server user ("One of my own servers: it may say who is reading"). It is set when the server user is added,
+  or from the row on the Users tab later, and is in force at once.
+- **There, on the server that reads:** the tick "One of my own servers: tell it who is reading" on the linked server's row. It is kept in `state.sqlite3` (table `linkedtrust`)
+  and goes with the link. Linking again under the same name (a new invite) starts with it off, because it was given for the server that was there before.
+- The name goes in a header, `X-Pluteus-Reader`, percent-encoded. It is read only after the link key has been accepted, and only on a link marked `trusted`.
+- The name must be a user of this server **right now**, exactly (letter case counts; nothing is loosened as at the login). A user taken out of the file stops at once.
+  A name that is not a user is refused (403, `no-user`), never answered as the guest. A name sent on a link that is not marked is refused too (403, `not-trusted`).
+  The reading server says both in words ("Home has no user named bob").
+- A request without a name is the guest, as before. Someone who signed in nowhere (`anonymous_user`) is never named, so they read as the guest.
+- The request is answered as that user, **limited by the link as well**: only the libraries both allow, the adult right only when both have it. Video stays the link's own switch.
+- An administrator reads as an ordinary user. A `.private` folder that names nobody stays closed through a link, and one that names the reader opens for them.
+- The key still only reads. Naming a user adds no way to write, upload or open the admin page, and the place in a linked book is still kept on the reading server.
+- If the key leaks, the thief can name any user of the sharing server and read what that user may read there, within what the link allows, until the key is revoked.
+  The sharing server cannot tell the difference, so give a trusted link only the libraries and adult right you would give that guest anyway.
+- The same name on both servers is the same reader (card 97), and the reading server alone decides who carries a name. Whoever administers the reading server can add a user
+  with any name and read as that user here, within the link's limits. Mark only a server whose administrators you trust as you trust this one's.
 
 ### Invites
 
@@ -50,7 +73,7 @@ is never followed.
 ### Showing a linked server's folders
 
 - A linked server shows only to the users ticked for it (or Everyone) on the admin Users tab. Anyone else gets "not found", also by direct address. Nobody is ticked at first.
-- Everyone who sees it reads as one guest of the other server. So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
+- Everyone who sees it reads as one guest of the other server, unless the link is a trusted one (above). So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
 - The other server's answers are not trusted. File names, book details and page counts are checked on the way in. A download is passed through with only a few of its headers taken, in a fixed form. Its type is always `application/octet-stream`, the file name is made here, and `X-Content-Type-Options: nosniff` is added. A cover or a comic page keeps its type only if it is a plain picture type.
 - Of the browser's request headers only `Range`, `If-Range` and `If-None-Match` go on. The key goes only to the address the administrator linked.
 - The place in a linked book is kept here, per user, and never sent to the other server. A place can be saved only for a book the user opened. The adult mark of the book's folder is stored with it, because the home page asks no other server: a user without the adult right, or no longer ticked, does not see the book on the home page and cannot read or write its place. If the other server marks a folder later, the title leaves the home page when the user next tries to open the book.

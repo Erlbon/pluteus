@@ -1,9 +1,10 @@
 """The /link/v1 API: another pluteus server's key opens it and nothing else, and what it gets is only what that server user was given."""
 import http.server
 import re
+import sqlite3
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, unquote, urlencode
 
 import pytest
 from cbz_factory import make_cbz, png
@@ -12,6 +13,7 @@ from epub_factory import make_epub
 from starlette.testclient import TestClient
 
 from pluteus import linkclient
+from pluteus import state as state_module
 from pluteus.adminapp import create_admin_app
 from pluteus.app import create_app
 from pluteus.auth import hash_password
@@ -220,17 +222,17 @@ def server(tmp_path, name, extra="", reload_interval=0.0, options=""):
 
 def link_to(monkeypatch, sharing_site):
     """The receiving server's outgoing calls go to the sharing server's own test client: two servers in one process (card 88).
-    Returns the list of calls made: ("GET", path) for a small answer, ("STREAM", path, the headers passed on) for a file."""
+    Returns the list of calls made: ("GET", path, the reader named) for a small answer, ("STREAM", path, the headers passed on, the reader named) for a file."""
     calls = []
 
-    def send(address, method, path, key="", body=None):
-        calls.append((method, path))
-        answer = sharing_site.request(method, path, headers=bearer(key) if key else {}, json=body)
+    def send(address, method, path, key="", body=None, reader=""):
+        calls.append((method, path, reader))
+        answer = sharing_site.request(method, path, headers={**(bearer(key) if key else {}), **linkclient._reader_header(reader)}, json=body)
         return answer.status_code, answer.content
 
-    def stream(address, path, key, headers=None):
-        calls.append(("STREAM", path, dict(headers or {})))
-        answer = sharing_site.get(path, headers={**bearer(key), **(headers or {})})
+    def stream(address, path, key, headers=None, reader=""):
+        calls.append(("STREAM", path, dict(headers or {}), reader))
+        answer = sharing_site.get(path, headers={**bearer(key), **(headers or {}), **linkclient._reader_header(reader)})
         return linkclient.Stream(answer.status_code, dict(answer.headers), (piece for piece in [answer.content]), lambda: None)
     monkeypatch.setattr(linkclient, "send", send)
     monkeypatch.setattr(linkclient, "stream", stream)
@@ -345,10 +347,11 @@ def test_addresses_follow_the_rules_of_a_private_address_as_it_is_and_a_public_o
 
 def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says_when_a_server_is_down():
     """The tests above replace send() and stream(); this one runs them against a real local server."""
-    seen, asked = [], []
+    seen, asked, named = [], [], []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def answer(self):
+            named.append(self.headers.get("X-Pluteus-Reader"))
             seen.append((self.command, self.path, self.headers.get("Authorization"), self.rfile.read(int(self.headers.get("Content-Length") or 0))))
             if self.path.endswith("/moved"):
                 self.send_response(302)
@@ -376,13 +379,18 @@ def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says
         got = linkclient.stream(base, "/big", "plk_k", {"range": "bytes=0-9"})
         assert got.status == 200 and got.headers["content-length"] == "150000" and b"".join(got.body) == b"x" * 150000
         got.close()
+        who = "Bj\u00f8rn \u00c5lesund/2 100%"                                                                   # any character but a colon: sent as ASCII, percent-encoded
+        linkclient.send(base, "GET", "/link/v1", key="plk_k", reader=who)
+        linkclient.stream(base, "/link/v1", "plk_k", reader=who).close()
     finally:
         httpd.shutdown()
         httpd.server_close()
     assert seen == [("POST", "/pluteus/link/v1/accept", None, b'{"code": "pli_x"}'), ("GET", "/pluteus/link/v1", "Bearer plk_k", b""),
                     ("GET", "/pluteus/moved", None, b""), ("GET", "/pluteus/big", "Bearer plk_k", b""),
-                    ("GET", "/pluteus/big", "Bearer plk_k", b"")]                                               # the redirect's target was never asked
-    assert asked[-1] == ("bytes=0-9", "identity")                                                                # what the caller asked for goes on, never a compressed answer
+                    ("GET", "/pluteus/big", "Bearer plk_k", b""), ("GET", "/pluteus/link/v1", "Bearer plk_k", b""),
+                    ("GET", "/pluteus/link/v1", "Bearer plk_k", b"")]                                           # the redirect's target was never asked
+    assert named[:5] == [None] * 5 and named[5] == named[6] == "Bj%C3%B8rn%20%C3%85lesund%2F2%20100%25" and unquote(named[5], errors="strict") == who
+    assert asked[-3] == ("bytes=0-9", "identity")                                                                # what the caller asked for goes on, never a compressed answer
     with pytest.raises(linkclient.LinkError, match="cannot be reached"):
         linkclient.send(base, "GET", "/link/v1")
 
@@ -393,11 +401,12 @@ USERS = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = ["*"]\n%s
                 for name, extra in (("reader", ""), ("grownup", "adult = true\n"), ("stranger", "")))
 
 
-def linked_pair(tmp_path, monkeypatch, options=""):
+def linked_pair(tmp_path, monkeypatch, options="", sharing_users="", trusted=False, receiving_options=""):
     """(receiving app, its site, its admin page, the sharing site, the calls it makes): the receiving server is linked to the sharing one as
-    "Home" with the key of a server user who has the adult right there. Nobody is ticked yet."""
-    sharing, sharing_site, sharing_admin = server(tmp_path, "sharing", '[[server_users]]\nname = "lover"\nroots = ["books"]\nadult = true\n',
-                                                  options=options)
+    "Home" with the key of a server user who has the adult right there. Nobody is ticked yet. sharing_users: more [[users]] on the sharing
+    server; trusted: that server user is marked as one of its owner's own servers (the receiving server has not ticked its side)."""
+    sharing, sharing_site, sharing_admin = server(tmp_path, "sharing", '[[server_users]]\nname = "lover"\nroots = ["books"]\nadult = true\n%s\n%s'
+                                                  % ("trusted = true\n" if trusted else "", sharing_users), options=options)
     books = tmp_path / "sharing" / "books"
     make_epub(str(books / "a.epub"), title="The Real Title", authors=("Good Author",))
     make_cbz(books / "c.cbz", [("1.png", png((250, 0, 0))), ("2.png", png((0, 250, 0)))])
@@ -405,7 +414,7 @@ def linked_pair(tmp_path, monkeypatch, options=""):
     (books / "Adult Shelf" / ".adult").write_bytes(b"")
     (books / "Adult Shelf" / "secret.epub").write_bytes(b"ADULT" * 10)
     key = accept(sharing_site, invite_for(sharing_admin, "lover")).json()["key"]
-    receiving, site, admin = server(tmp_path, "receiving", USERS)
+    receiving, site, admin = server(tmp_path, "receiving", USERS, options=receiving_options)
     vlt = receiving.state.link_vault()
     receiving.state.state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": key}, "linked", "Home"), vlt.key_id)
     return receiving, site, admin, sharing_site, link_to(monkeypatch, sharing_site)
@@ -622,3 +631,169 @@ def test_the_ticks_are_kept_with_the_link_and_go_with_it(tmp_path, monkeypatch):
     vlt = receiving.state.link_vault()
     state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": "plk_x"}, "linked", "Home"), vlt.key_id)      # linked again under the same name
     assert site.get("/linked/Home", headers=GROWNUP).status_code == 404                                    # nobody is ticked for the new link
+
+
+# ---- step 5: a trusted link names the reader (cards 126-129) ------------------------------------------------------------------------------
+def as_reader(key, name):
+    return {**key, "X-Pluteus-Reader": quote(name, safe="")}
+
+
+def own_sharing(tmp_path, link='roots = ["books", "comics"]\nadult = true\ntrusted = true\n'):
+    """A sharing server with the users alice (an administrator, no adult right), bob (books only, no adult right) and cara (every library, adult
+    right), and the server user "own" as `link` says. Returns (the site, the config file, the link key as a header). In books: Kids, Adult Shelf
+    (.adult), Staff (.private, names nobody), Club (.private, names bob) and a film."""
+    (tmp_path / "sharing" / "comics").mkdir(parents=True)
+    users = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = [%s]\n%s\n' % (name, _HASH, roots, more)
+                    for name, roots, more in (("bob", '"books"', ""), ("cara", '"*"', "adult = true\n")))
+    app, site, _ = server(tmp_path, "sharing", '%s[[roots]]\nname = "comics"\npath = "%s"\n\n[[server_users]]\nname = "own"\n%s'
+                          % (users, str(tmp_path / "sharing" / "comics").replace("\\", "/"), link))
+    books = tmp_path / "sharing" / "books"
+    for folder, marker in (("Kids", None), ("Adult Shelf", (".adult", b"")), ("Staff", (".private", b"")), ("Club", (".private", b"bob\n"))):
+        (books / folder).mkdir()
+        (books / folder / "f.txt").write_bytes(folder.encode())
+        if marker:
+            (books / folder / marker[0]).write_bytes(marker[1])
+    (books / "film.mp4").write_bytes(b"FILM")
+    (tmp_path / "sharing" / "comics" / "c.txt").write_bytes(b"comic")
+    return site, tmp_path / "sharing" / "config.toml", bearer(app.state.state.make_link_key("own"))
+
+
+def test_a_trusted_link_answers_as_the_named_user_limited_by_the_link_as_well_and_an_administrator_reads_as_an_ordinary_user(tmp_path):
+    site, _, key = own_sharing(tmp_path)
+
+    def listing(who, library="books", folder=""):
+        got = site.get("/link/v1/browse/%s%s" % (library, folder), headers=as_reader(key, who) if who else key)
+        return got.status_code, names(got) if got.status_code == 200 else []
+    status, guest = listing("")
+    assert status == 200 and {"Kids", "Adult Shelf"} <= set(guest) and not {"Staff", "Club"} & set(guest)          # no name: the guest the link always was
+    status, bob = listing("bob")
+    assert "Kids" in bob and "Adult Shelf" not in bob                          # the link may see adult folders, bob may not: the narrower of the two
+    assert "Club" in bob and "Staff" not in bob                                # .private opens for a user it names, and for nobody else
+    assert listing("bob", "comics")[0] == 404 and listing("bob", folder="/Adult%20Shelf")[0] == 404                # the link has comics, bob has not
+    assert site.get("/link/v1/dl/books/Club/f.txt", headers=as_reader(key, "bob")).content == b"Club"
+    assert site.get("/link/v1", headers=as_reader(key, "bob")).json()["libraries"] == [{"name": "books", "adult": False}]
+    status, cara = listing("cara")
+    assert "Adult Shelf" in cara and "Club" not in cara and listing("cara", "comics")[0] == 200
+    assert "film.mp4" not in cara and site.get("/link/v1/dl/books/film.mp4", headers=as_reader(key, "cara")).status_code == 404   # video stays the link's switch
+    status, alice = listing("alice")
+    assert "Kids" in alice and not {"Staff", "Club"} & set(alice)               # an administrator reads as an ordinary user
+    assert site.get("/link/v1/dl/books/Staff/f.txt", headers=as_reader(key, "alice")).status_code == 404
+    narrow, _, narrow_key = own_sharing(tmp_path / "narrow", link='roots = ["books"]\ntrusted = true\n')          # the other way round: the link is the narrow one
+    seen = narrow.get("/link/v1/browse/books", headers=as_reader(narrow_key, "cara"))
+    assert "Kids" in names(seen) and "Adult Shelf" not in names(seen)           # cara may, the link may not
+    assert narrow.get("/link/v1/browse/comics", headers=as_reader(narrow_key, "cara")).status_code == 404
+
+
+def test_a_name_that_is_no_user_or_sent_on_a_link_that_is_not_trusted_is_refused_and_never_read_as_the_guest_and_the_key_writes_nothing(tmp_path):
+    site, config, key = own_sharing(tmp_path)
+    for raw in ("ghost", "Bob", "%ff", "", "bob%3Ax", "bob%00", "bob%20"):         # unknown, another letter case, not UTF-8, empty, a colon, odd characters
+        for address in ("/link/v1", "/link/v1/browse/books", "/link/v1/dl/books/Kids/f.txt"):
+            refused = site.get(address, headers={**key, "X-Pluteus-Reader": raw})
+            assert refused.status_code == 403 and refused.json()["reason"] == "no-user" and "Kids" not in refused.text, (raw, address)
+    assert site.get("/link/v1/browse/books", headers=as_reader(key, "bob")).status_code == 200
+    config.write_text(config.read_text(encoding="utf-8").replace('[[users]]\nname = "bob"\n', '[[users]]\nname = "bobby"\n'), encoding="utf-8", newline="")
+    site.get("/link/v1", headers=key)                                                       # any request notices the changed file
+    gone = site.get("/link/v1/browse/books", headers=as_reader(key, "bob"))
+    assert gone.status_code == 403 and gone.json()["reason"] == "no-user"                   # a user removed here stops at once (106A)
+    plain, _, plain_key = own_sharing(tmp_path / "plain", link='roots = ["books", "comics"]\nadult = true\n')          # a guest link: not marked as trusted
+    for who in ("cara", "ghost"):
+        refused = plain.get("/link/v1/browse/books", headers=as_reader(plain_key, who))
+        assert refused.status_code == 403 and refused.json()["reason"] == "not-trusted"      # a user or not: a guest link is never told a name
+    assert plain.get("/link/v1/browse/books", headers=plain_key).status_code == 200
+    for method, address in (("PUT", "/link/v1/dl/books/new.txt"), ("POST", "/link/v1/browse/books"), ("DELETE", "/link/v1/dl/books/Kids/f.txt")):
+        assert plain.request(method, address, headers={**as_reader(plain_key, "cara"), **ORIGIN}, content=b"x").status_code in (403, 405), (method, address)
+        assert site.request(method, address, headers={**as_reader(key, "cara"), **ORIGIN}, content=b"x").status_code == 405, (method, address)
+    assert site.put("/api/progress/books/Kids/f.txt", json={"locator": "x", "percent": 0.5}, headers={**as_reader(key, "cara"), **ORIGIN}).status_code == 401
+    assert not (tmp_path / "sharing" / "books" / "new.txt").exists() and (tmp_path / "sharing" / "books" / "Kids" / "f.txt").exists()
+
+
+SHARING_READERS = ('[[users]]\nname = "reader"\npassword_hash = "%s"\nroots = ["books"]\nadult = true\n\n'
+                   '[[users]]\nname = "grownup"\npassword_hash = "%s"\nroots = ["*"]\n' % (_HASH, _HASH))     # on Home; here reader has no adult right, grownup has
+
+
+def test_a_link_marked_on_both_sides_reads_as_the_user_of_the_same_name_and_one_mark_alone_changes_nothing_but_words(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch, sharing_users=SHARING_READERS, trusted=True)
+    home_config = tmp_path / "sharing" / "config.toml"
+    tick(admin, "Home", "reader", "grownup", "stranger")
+    assert "Adult Shelf" in site.get("/linked/Home/browse/books", headers=GROWNUP).text and calls[-1][2] == ""     # marked on Home only: still the guest link
+    assert admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN).status_code == 303
+    page = site.get("/linked/Home/browse/books", headers=GROWNUP)                           # marked on both: grownup reads as grownup
+    assert page.status_code == 200 and calls[-1][2] == "grownup" and "a.epub" in page.text
+    assert "Adult Shelf" not in page.text                                                   # grownup may here, but not on Home: the narrower of the two
+    assert site.get("/linked/Home/browse/books/Adult%20Shelf", headers=GROWNUP).status_code == 404
+    assert site.get("/linked/Home/dl/books/Adult%20Shelf/secret.epub", headers=GROWNUP).status_code == 404
+    page = site.get("/linked/Home/browse/books", headers=READER)
+    assert "a.epub" in page.text and "Adult Shelf" not in page.text                          # reader may on Home, but not here
+    assert site.get("/linked/Home/dl/books/a.txt", headers=READER).content == b"words" and calls[-1][3] == "reader"
+    home_config.write_text(home_config.read_text(encoding="utf-8").replace('name = "grownup"\n', 'name = "grownup"\nadult = true\n'), encoding="utf-8", newline="")
+    assert "Adult Shelf" in site.get("/linked/Home/browse/books", headers=GROWNUP).text      # the right is given on Home: in force at once
+    for address in ("/linked/Home", "/linked/Home/browse/books", "/linked/Home/read/books/a.epub", "/linked/Home/dl/books/a.txt", "/linked/Home/cbz/books/c.cbz?page=0"):
+        refused = site.get(address, headers=STRANGER)                                       # no user of that name on Home: said so, nothing shown
+        assert refused.status_code == 403 and "Home has no user named stranger" in refused.text and "a.epub" not in refused.text, address
+    assert site.get("/linked/Home/read/books/a.epub", headers=READER).status_code == 200 and calls[-1][2] == "reader"
+    made = len(calls)
+    assert save_place(site, READER, "a.epub", "cfi", 0.5).status_code == 200 and len(calls) == made        # the place stays here: the key writes nothing
+    home_config.write_text(home_config.read_text(encoding="utf-8").replace('name = "reader"\n', 'name = "readerx"\n'), encoding="utf-8", newline="")
+    gone = site.get("/linked/Home/browse/books", headers=READER)                              # removed on Home: refused, never the guest's view
+    assert gone.status_code == 403 and "Home has no user named reader." in gone.text and "a.epub" not in gone.text
+    home_config.write_text(home_config.read_text(encoding="utf-8").replace("trusted = true\n", ""), encoding="utf-8", newline="")
+    unmarked = site.get("/linked/Home/browse/books", headers=GROWNUP)                         # Home takes its mark away: this side says so and shows nothing
+    assert unmarked.status_code == 403 and "has not marked this link as one of its own" in unmarked.text and "a.epub" not in unmarked.text
+    assert site.get("/linked/Home/dl/books/a.txt", headers=GROWNUP).status_code == 403
+    admin.post("/users/linked/trust", content="name=Home", headers=ADMIN)                     # this side takes its tick away: the guest link again
+    assert "a.epub" in site.get("/linked/Home/browse/books", headers=GROWNUP).text and calls[-1][2] == ""
+
+
+def test_someone_who_signed_in_nowhere_is_never_named_on_a_trusted_link(tmp_path, monkeypatch):
+    receiving, site, admin, _, calls = linked_pair(tmp_path, monkeypatch, sharing_users=SHARING_READERS, trusted=True,
+                                                   receiving_options='anonymous_user = "reader"\n')
+    tick(admin, "Home", "reader", "grownup")
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    assert site.get("/linked/Home/browse/books").status_code == 200 and calls[-1][2] == ""                  # nobody signed in: the guest, not "reader"
+    assert site.get("/linked/Home/browse/books", headers=GROWNUP).status_code == 200 and calls[-1][2] == "grownup"
+
+
+def test_each_server_ticks_its_own_mark_which_goes_into_the_file_or_the_database_and_a_new_link_starts_without_it(tmp_path):
+    sharing, _, sharing_admin = server(tmp_path, "sharing", '# my note\n[[server_users]]\nname = "home"\nroots = ["books"]\n')
+    path = tmp_path / "sharing" / "config.toml"
+    on = sharing_admin.post("/users/server/trusted", content="name=home&trusted=on", headers=ADMIN)
+    assert on.status_code == 303 and "servertrust" in on.headers["location"]
+    assert '# my note\n[[server_users]]\nname = "home"\nroots = ["books"]\ntrusted = true' in path.read_text(encoding="utf-8")
+    assert sharing.state.link_users["now"]["home"].trusted is True                                          # in force at once
+    assert "name='trusted' checked" in sharing_admin.get("/users", headers=basic("alice", "pw-alice")).text
+    sharing_admin.post("/users/server/trusted", content="name=home", headers=ADMIN)
+    assert path.read_text(encoding="utf-8").endswith('roots = ["books"]\n') and sharing.state.link_users["now"]["home"].trusted is False
+    before = path.read_text(encoding="utf-8")
+    assert sharing_admin.post("/users/server/trusted", content="name=nobody&trusted=on", headers=ADMIN).status_code == 400 and path.read_text(encoding="utf-8") == before
+    sharing_admin.post("/users/server/add", content=urlencode([("name", "own"), ("root", "books"), ("trusted", "on")]), headers=ADMIN)
+    assert sharing.state.link_users["now"]["own"].trusted is True and 'name = "own"\nroots = ["books"]\ntrusted = true' in path.read_text(encoding="utf-8")
+    receiving, _, admin = server(tmp_path, "receiving")
+    state = receiving.state.state
+    vlt = receiving.state.link_vault()
+
+    def link() -> None:
+        state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": "plk_x"}, "linked", "Home"), vlt.key_id)
+    link()
+    assert admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN).status_code == 303 and state.linked_trusted() == {"Home"}
+    assert "name='trusted' checked" in admin.get("/users", headers=basic("alice", "pw-alice")).text
+    assert admin.post("/users/linked/trust", content="name=Nowhere&trusted=on", headers=ADMIN).status_code == 400
+    link()                                                                                                  # linked again under the same name: a new server, so the tick is given again
+    assert state.linked_trusted() == set()
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    admin.post("/users/linked/remove", content="name=Home", headers=ADMIN)
+    assert state.linked_trusted() == set()
+
+
+def test_a_state_database_made_before_the_trust_tick_opens_with_its_rows(tmp_path):
+    old = state_module.SCHEMA.replace("CREATE TABLE IF NOT EXISTS linkedtrust (name TEXT PRIMARY KEY);\n", "")
+    assert old != state_module.SCHEMA
+    db = sqlite3.connect(str(tmp_path / "state.sqlite3"))
+    db.executescript(old)
+    db.execute("INSERT INTO linkedservers VALUES ('Home', 'http://home:8080', x'00', 'k', 1.0)")
+    db.execute("INSERT INTO linkedseen VALUES ('Home', 'reader')")
+    db.commit()
+    db.close()
+    state = StateDB(str(tmp_path))
+    assert list(state.linked_list()) == ["Home"] and state.linked_seen_all() == {"Home": {"reader"}} and state.linked_trusted() == set()
+    state.linked_trust_set("Home", True)
+    assert state.linked_trusted() == {"Home"}

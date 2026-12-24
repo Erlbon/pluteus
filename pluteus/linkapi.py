@@ -4,6 +4,11 @@ A server user (config.ServerUser) opens it with its link key, sent as `Authoriza
 other login opens this. It answers for this server's own libraries only, read only, and only as far as the server user's rights go: its
 libraries, the adult marker, and video (off unless switched on for that server user). `.private` and `.hidden` work as for any user.
 
+A server user marked `trusted` (one of the owner's own servers, card 126A) may add `X-Pluteus-Reader: <user name, percent-encoded>`: the request is then
+answered as that user of this server, limited by the link as well (ServerUser.as_user), and an administrator reads as an ordinary user. A name
+that is not a user here, or a name sent on a link that is not trusted, is refused with 403 and a `reason` (`no-user`, `not-trusted`), never read as
+the guest. Without the header the link is the guest it always was. The key still reads only.
+
   GET /link/v1                              the API version, what is supported, and the libraries this key may open
   GET /link/v1/browse/{library}[/{path}]    one page of a folder as JSON: ?page, ?per_page, ?sort=name|type|size|date, ?dir=desc
   GET /link/v1/dl/{library}/{path}          the file itself (Range works)
@@ -20,6 +25,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+from urllib.parse import unquote
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -33,6 +39,7 @@ from .libraryroutes import _page_number, _parts, file_handlers
 
 log = logging.getLogger("pluteus.linkapi")
 API_VERSION = 1
+READER = "x-pluteus-reader"                       # the name of the reading user, percent-encoded (a user name may hold any character but a colon)
 MAX_PER_PAGE = 200
 NO_STORE = {"Cache-Control": "no-store"}
 ACCEPT_BODY_LIMIT = 1024
@@ -55,8 +62,9 @@ def _entry(e, folder_adult: bool, adult_dirs: set, metas: dict, comics: dict) ->
     return out
 
 
-def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_turn, guesses, client_ip) -> list:
+def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thumb_in_turn, guesses, client_ip) -> list:
     """server_users: a function giving the server users as the config file has them now (it is read again when the file changes).
+    users: the same for this server's own users, which a trusted link may name (always the current ones, so a removed user stops at once).
     answer: app.py's way of turning what the library raises into a status.
     guesses: a FailureLimiter that counts only wrong invite codes, per address; client_ip: the address to count them against."""
 
@@ -83,6 +91,26 @@ def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_tu
         log.info("link invite used: server user %r has a new key", name[:40])
         return JSONResponse({"key": key, "api": API_VERSION, "pluteus": __version__}, headers=NO_STORE)
 
+    def refused(reason: str, text: str) -> JSONResponse:
+        return JSONResponse({"error": text, "reason": reason}, 403, headers=NO_STORE)
+
+    def reader_of(request: Request, server):
+        """(the user this request acts as, None), or (None, the refusal). Without a name that is the link's own guest. With a name the link must
+        be marked as trusted and the name must be a user of this server right now (exactly: nothing is loosened as at the login); a guest link
+        that sends a name is refused, never read as the guest."""
+        sent = request.headers.get(READER)
+        if sent is None:
+            return server.as_user(), None
+        if not server.trusted:
+            return None, refused("not-trusted", "this link is not marked as one of this server's own")
+        try:
+            reader = users().get(unquote(sent, errors="strict"))
+        except UnicodeDecodeError:
+            reader = None
+        if reader is None:
+            return None, refused("no-user", "this server has no user by that name")
+        return server.as_user(reader), None
+
     def served(fn):
         @functools.wraps(fn)
         async def wrapper(request: Request):
@@ -91,18 +119,20 @@ def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_tu
             server = server_users().get(name) if name else None
             if server is None:                                  # no key, an unknown or revoked one, or any other kind of login: all the same
                 return JSONResponse({"error": "a link key is needed"}, 401, headers={"WWW-Authenticate": "Bearer"})
-            return await answer(request, fn(request, server))
+            user, refusal = reader_of(request, server)
+            if refusal:
+                return refusal
+            return await answer(request, fn(request, server, user))
         return wrapper
 
-    async def about(request: Request, server):
+    async def about(request: Request, server, user):
         def libraries() -> list:
-            return [{"name": r.name, "adult": lib.adult_marks(r.name, (), [])[0]} for r in lib.roots_for(server.as_user())]
+            return [{"name": r.name, "adult": lib.adult_marks(r.name, (), [])[0]} for r in lib.roots_for(user)]
         supports = ["browse", "download", "comic-pages"] + (["thumbnails"] if cfg.thumbnails else [])
-        return JSONResponse({"api": API_VERSION, "pluteus": __version__, "supports": supports, "adult": server.adult, "video": server.video,
+        return JSONResponse({"api": API_VERSION, "pluteus": __version__, "supports": supports, "adult": user.adult, "video": server.video,
                              "libraries": await run_in_threadpool(libraries)}, headers=NO_STORE)
 
-    async def browse(request: Request, server):
-        user = server.as_user()
+    async def browse(request: Request, server, user):
         root = request.path_params["root"]
         parts = _parts(request.path_params.get("path", ""))
         sort = request.query_params.get("sort", "name")
@@ -130,11 +160,11 @@ def link_routes(*, cfg, lib, meta, state, server_users, answer, make_thumb_in_tu
 
     def a_file(handler):
         """A file answer for a server user: the same one the site gives, except that a video it may not have is not there at all."""
-        async def run(request: Request, server):
+        async def run(request: Request, server, user):
             parts = _parts(request.path_params["path"])
             if parts and not server.video and kinds.kind_of(parts[-1]) == "video":
                 raise NotFound("video is not shared on this link")
-            return await handler(request, server.as_user())
+            return await handler(request, user)
         return run
 
     return [

@@ -52,5 +52,8 @@ Only the latest release gets fixes. With `update_check = true`, the admin page s
 - **An invite** for a linked server works once, for ten minutes. Give it only to the administrator of the other server.
 - **A linked server's folders** show only to the users you tick for it on the admin Users tab (nobody at first). Everyone you tick reads as one guest of the
   other server, so tick people you would give that guest's folders to. Adult folders go only to users with the adult right on this server.
+- **A trusted link** is for servers you run yourself, and works only when both sides are marked. The reading server then says which of its users is reading, and the
+  sharing server answers as its user of the same name, limited by the link as well. Administrators read as ordinary users. A stolen key then lets a thief name any
+  user of the sharing server. Revoke the key, and give a trusted link only what you would give its guest anyway.
 
 For the technical details, read [How Pluteus protects the server](https://github.com/Erlbon/pluteus/blob/main/docs/security-design.md).

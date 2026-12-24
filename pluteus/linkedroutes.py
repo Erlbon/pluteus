@@ -69,10 +69,27 @@ def _api_path(kind: str, root: str, parts, query: str = "") -> str:
     return "/link/v1/%s/%s%s" % (kind, "/".join(quote(s, safe="") for s in (root, *parts)), "?" + query if query else "")
 
 
-def _json(status: int, body: bytes, name: str, path: str) -> dict:
+def _refused(body: bytes, name: str, reader: str) -> Problem | None:
+    """The words for a 403 that the other server gave on purpose (linkapi.py's `reason`), or None for any other kind."""
+    try:
+        reason = json.loads(body).get("reason")
+    except (ValueError, AttributeError):
+        return None
+    if reason == "not-trusted":
+        return Problem("%s has not marked this link as one of its own, so it will not take your name and nothing is shown. An administrator there can "
+                       "mark it, or an administrator here can take the tick for this server away." % name, 403)
+    if reason == "no-user":
+        return Problem("%s has no user named %s." % (name, reader), 403)
+    return None
+
+
+def _json(status: int, body: bytes, name: str, path: str, reader: str = "") -> dict:
     """The JSON object a call answered, or the reason it did not."""
     if status == 401:
         raise Problem("The key for %s was revoked at the other end. Ask for a new invite." % name)
+    refusal = _refused(body, name, reader) if status == 403 and reader else None
+    if refusal:
+        raise refusal
     if status == 404:
         if path == "/link/v1":
             raise Problem("%s does not answer as a Pluteus link server of this version: it runs another version of Pluteus." % name)
@@ -168,35 +185,41 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             raise NotFound("no such linked server")
 
     def target(user, name: str) -> tuple:
-        """(address, key) of a linked server this user sees. NotFound when it is not theirs to see, or not there."""
+        """(address, key, reader) of a linked server this user sees: reader is the user's name when this server tells that server who is reading
+        (the tick on its row), else "" (the guest). Someone who signed in nowhere (anonymous_user) is never named (card 129A). NotFound when the
+        server is not theirs to see, or not there."""
         must_see(user, name)
         found = state.linked_get(name)
         if found is None:
             raise NotFound("no such linked server")
         address, blob, _ = found
         try:
-            return address, link_vault().open(blob, "linked", name)["key"]
+            key = link_vault().open(blob, "linked", name)["key"]
         except vault.VaultError as e:
             raise Problem("The key kept for %s cannot be opened (%s). An administrator can link it again with a new invite." % (name, e), 500)
+        named = name in state.linked_trusted() and user.name != cfg.anonymous_user
+        return address, key, user.name if named else ""
 
     def unreachable(name: str, error: LinkError) -> Problem:
         seen(name, False)
         return Problem("%s Not reachable %s; tries again each time you open this page." % (error, since(name)), 503)
 
-    def ask(address: str, key: str, name: str, path: str) -> dict:
+    def ask(link: tuple, name: str, path: str) -> dict:
+        address, key, reader = link
         try:
-            status, body = linkclient.send(address, "GET", path, key)
+            status, body = linkclient.send(address, "GET", path, key, reader=reader)
         except LinkError as e:
             raise unreachable(name, e)
         seen(name, True)
-        return _json(status, body, name, path)
+        return _json(status, body, name, path, reader)
 
-    def folder_is_adult(address: str, key: str, name: str, root: str, folder: tuple, live: bool = False) -> bool:
-        """The adult mark of a folder, from the other server (a listing of one entry); kept for a minute. live: asked for even when it is kept."""
+    def folder_is_adult(link: tuple, name: str, root: str, folder: tuple, live: bool = False) -> bool:
+        """The adult mark of a folder, from the other server (a listing of one entry); kept for a minute. live: asked for even when it is kept.
+        The mark is the folder's, whoever asks; a reader the other server does not let in gets its refusal here, and nothing is kept."""
         kept = adult_of.get((name, root, folder))
         if kept and kept[1] > time.time() and not live:
             return kept[0]
-        mark = bool(ask(address, key, name, _api_path("browse", root, folder, "per_page=1")).get("adult"))
+        mark = bool(ask(link, name, _api_path("browse", root, folder, "per_page=1")).get("adult"))
         if len(adult_of) > 500:
             adult_of.clear()
         adult_of[(name, root, folder)] = (mark, time.time() + ADULT_KEPT)
@@ -232,8 +255,7 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         name = request.path_params["server"]
 
         def libraries() -> list:
-            address, key = target(user, name)
-            found = ask(address, key, name, "/link/v1").get("libraries")
+            found = ask(target(user, name), name, "/link/v1").get("libraries")
             if not isinstance(found, list):
                 raise Problem("%s did not answer like a Pluteus link server." % name)
             return [f["name"] for f in found if isinstance(f, dict) and isinstance(f.get("name"), str) and (user.adult or not f.get("adult"))]
@@ -253,10 +275,8 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         query = urlencode({"page": _page_number(request), "per_page": cfg.page_size, "sort": sort, **({"dir": "desc"} if desc else {})})
 
         def fetch() -> tuple:
-            address, key = target(user, name)
-            about = ask(address, key, name, "/link/v1")
-            data = ask(address, key, name, _api_path("browse", root, parts, query))
-            return about, data
+            link = target(user, name)
+            return ask(link, name, "/link/v1"), ask(link, name, _api_path("browse", root, parts, query))
 
         about, data = await run_in_threadpool(fetch)
         if data.get("adult") and not user.adult:
@@ -272,9 +292,9 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         ctx = dataclasses.replace(ctx, thumbs=covers, view="grid" if covers and wanted == "grid" else "list")
         return HTMLResponse(web.listing_page(root, parts, entries, page, count, max(0, total - dropped), ctx, metas, sort=sort, desc=desc, view_asked=asked))
 
-    def check_adult(user, name: str, address: str, key: str, root: str, parts: tuple) -> None:
+    def check_adult(user, name: str, link: tuple, root: str, parts: tuple) -> None:
         """A file route by direct address: for a user without the adult right, the folder the file is in must not carry the adult mark."""
-        if not user.adult and folder_is_adult(address, key, name, root, parts[:-1]):
+        if not user.adult and folder_is_adult(link, name, root, parts[:-1]):
             raise NotFound("an adult folder")
 
     @as_page
@@ -299,7 +319,7 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         def opened() -> None:
             """Asks the other server, so one that is down is said so here and not by a reader without a book. The mark is stored also when it
             keeps the user out: a book read before its folder was marked adult then leaves their home page."""
-            mark = folder_is_adult(*target(user, name), name, root, parts[:-1], live=True)
+            mark = folder_is_adult(target(user, name), name, root, parts[:-1], live=True)
             state.linked_opened(user.name, name, root, "/".join(parts), mark, count)
             if mark and not user.adult:
                 raise NotFound("an adult folder")
@@ -321,10 +341,12 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         parts = _parts(request.path_params["path"])
         for part in (root, *parts):
             check_segment(part)
-        address, key = target(user, name)
-        check_adult(user, name, address, key, root, parts)
+        link = target(user, name)
+        check_adult(user, name, link, root, parts)
+        address, key, reader = link
         try:
-            got = linkclient.stream(address, _api_path(kind, root, parts, query), key, {h: request.headers[h] for h in FORWARD if h in request.headers})
+            got = linkclient.stream(address, _api_path(kind, root, parts, query), key, {h: request.headers[h] for h in FORWARD if h in request.headers},
+                                    reader=reader)
         except LinkError as e:
             raise unreachable(name, e)
         seen(name, True)
@@ -332,9 +354,10 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             got.close()
             raise NotFound("not there on the linked server")
         if got.status not in (200, 206, 304, 416):
+            refusal = _refused(next(got.body, b""), name, reader) if got.status == 403 and reader else None
             got.close()
-            raise Problem("The key for %s was revoked at the other end. Ask for a new invite." % name if got.status == 401
-                          else "%s answered with an error (HTTP %d)." % (name, got.status))
+            raise refusal or Problem("The key for %s was revoked at the other end. Ask for a new invite." % name if got.status == 401
+                                     else "%s answered with an error (HTTP %d)." % (name, got.status))
         h = got.headers
         out = {"X-Content-Type-Options": "nosniff"}
         if ETAG.fullmatch(h.get("etag", "")):

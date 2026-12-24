@@ -121,6 +121,16 @@ on the home page of the users you tick. The place in a linked book is kept on th
 4. Under **Seen by**, tick the users who may open that server's folders, or **Everyone**, then select **Save**. Nobody sees a linked server until you do.
    Everyone you tick reads as one guest of the other server, so adult folders still go only to users with the adult right here.
 
+For a server you run yourself you can link it as **one of your own**, so each user reads there under their own name:
+
+1. On the server that shares, tick **One of my own servers: it may say who is reading** on the server user's row, or when you add it, and select **Save**.
+2. On the other server, tick **One of my own servers: tell it who is reading** on the linked server's row and select **Save**. You do not need a new invite.
+
+Both ticks are needed. With only the first, the link stays a guest link. With only the second, the pages of that server say it has not marked the link and show nothing.
+A user then reads there as the user of the same name, and sees only what both the link and that user may open: the libraries both allow, adult folders only when both
+have the right. A name that is not a user there is refused ("Home has no user named bob"). Administrators read as ordinary users, so a `.private` folder opens only
+for a user the file names. Someone who signed in nowhere (`anonymous_user`) is never named. Linking again with a new invite starts with the second tick off.
+
 > [!WARNING]
 > Give an invite only to the administrator of the other server. A person with the code can read the libraries of that server user.
 > **Revoke** stops the link at once.

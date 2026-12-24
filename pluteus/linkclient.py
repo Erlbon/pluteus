@@ -17,7 +17,7 @@ import socket
 import ssl
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 PREFIX = "pluteus-link:"
 TIMEOUT = 10.0
@@ -84,10 +84,17 @@ def _unreachable(error: Exception, host: str) -> LinkError:
     return LinkError("%s cannot be reached (%s)." % (host, error.__class__.__name__))
 
 
-def send(address: str, method: str, path: str, key: str = "", body: dict | None = None) -> tuple:
-    """(status, body bytes) of one call to the server at `address`. Raises LinkError when it cannot be made."""
+def _reader_header(reader: str) -> dict:
+    """The header that tells a trusted link who is reading. A user name may hold any character but a colon, and a header holds ASCII: so the
+    name goes percent-encoded (linkapi.py decodes it)."""
+    return {"X-Pluteus-Reader": quote(reader, safe="")} if reader else {}
+
+
+def send(address: str, method: str, path: str, key: str = "", body: dict | None = None, reader: str = "") -> tuple:
+    """(status, body bytes) of one call to the server at `address`. reader: the user this call is for, on a trusted link (see _reader_header).
+    Raises LinkError when it cannot be made."""
     connection, host, base = _connect(address)
-    headers = {"Accept": "application/json", "User-Agent": "pluteus-link/1"}
+    headers = {"Accept": "application/json", "User-Agent": "pluteus-link/1", **_reader_header(reader)}
     if key:
         headers["Authorization"] = "Bearer " + key
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -116,10 +123,10 @@ class Stream:
     close: Callable[[], None]
 
 
-def stream(address: str, path: str, key: str, headers: dict | None = None) -> Stream:
+def stream(address: str, path: str, key: str, headers: dict | None = None, reader: str = "") -> Stream:
     """A GET to the linked server with the body left unread. `headers` are sent as they are (the caller picks which). Raises LinkError."""
     connection, host, base = _connect(address)
-    sent = {"Authorization": "Bearer " + key, "User-Agent": "pluteus-link/1", "Accept-Encoding": "identity", **(headers or {})}
+    sent = {"Authorization": "Bearer " + key, "User-Agent": "pluteus-link/1", "Accept-Encoding": "identity", **(headers or {}), **_reader_header(reader)}
     try:
         connection.request("GET", base + path, headers=sent)
         response = connection.getresponse()

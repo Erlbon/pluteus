@@ -336,7 +336,8 @@ def create_admin_app(main_app) -> Starlette:
         return HTMLResponse(adminweb.users_page(ctx, model.users(), model.root_names(), me, flash, error,
                                                 keys=state.appkey_users(), new_key=new_key,
                                                 address=address, server_users=model.server_users(), link_keys=state.link_keys(),
-                                                invite=invite, linked=state.linked_list(), linked_seen=state.linked_seen_all()), status_code)
+                                                invite=invite, linked=state.linked_list(), linked_seen=state.linked_seen_all(),
+                                                linked_trusted=state.linked_trusted()), status_code)
 
     @guarded
     async def users(request, user):
@@ -432,7 +433,13 @@ def create_admin_app(main_app) -> Starlette:
     @guarded
     async def add_server_user(request, user):
         def action(model, form):
-            return "serveradded", model.add_server_user(_first(form, "name"), roots_of(form), "adult" in form, "video" in form)
+            return "serveradded", model.add_server_user(_first(form, "name"), roots_of(form), "adult" in form, "video" in form, "trusted" in form)
+        return await change(request, user, action)
+
+    @guarded
+    async def set_server_trusted(request, user):
+        def action(model, form):
+            return "servertrust", model.set_server_user_trusted(_first(form, "name"), "trusted" in form)
         return await change(request, user, action)
 
     @guarded
@@ -524,6 +531,17 @@ def create_admin_app(main_app) -> Starlette:
         return done("/users", "linkedseen")
 
     @guarded
+    async def linked_trust(request, user):
+        """Whether this server tells a linked server who is reading (card 126A)."""
+        form = await form_of(request)
+        name = _first(form, "name")
+        if name not in state.linked_list():
+            return PlainTextResponse("No such linked server.", 400)
+        await run_in_threadpool(state.linked_trust_set, name, "trusted" in form)
+        log.info("admin %s: linked server %r is %s who is reading", user.name, name[:40], "told" if "trusted" in form else "no longer told")
+        return done("/users", "linkedtrust")
+
+    @guarded
     async def unlink_server(request, user):
         name = _first(await form_of(request), "name")
         await run_in_threadpool(state.linked_delete, name)
@@ -597,9 +615,11 @@ def create_admin_app(main_app) -> Starlette:
         Route("/users/appkey", make_appkey, methods=["POST"]), Route("/users/appkey/revoke", revoke_appkey, methods=["POST"]),
         Route("/users/server/revoke", revoke_server_key, methods=["POST"]),
         Route("/users/server/add", add_server_user, methods=["POST"]), Route("/users/server/remove", remove_server_user, methods=["POST"]),
+        Route("/users/server/trusted", set_server_trusted, methods=["POST"]),
         Route("/users/server/invite", make_invite, methods=["POST"]),
         Route("/users/linked", link_server, methods=["POST"]),
         Route("/users/linked/seen", linked_seen, methods=["POST"]),
+        Route("/users/linked/trust", linked_trust, methods=["POST"]),
         Route("/users/linked/remove", unlink_server, methods=["POST"]),
         Route("/", status), Route("/about", about), Route("/logout", logout, methods=["POST"]), Route("/security", security),
         Route("/libraries", libraries), Route("/libraries/add", library_add, methods=["POST"]),
