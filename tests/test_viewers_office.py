@@ -9,8 +9,7 @@ from test_officedoc import make_docx, para
 from test_officesheet import make_xlsx
 from test_viewers_md_csv_zip import lib, page  # noqa: F401  (lib is a fixture)
 
-from pluteus import app as app_module
-from pluteus import kinds, tabular
+from pluteus import kinds, libraryroutes, tabular
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 
@@ -96,7 +95,7 @@ def test_broken_hostile_and_oversized_files_get_an_info_page(lib, monkeypatch):
         r = page(client, "comics", name)
         assert r.status_code == 200 and "cannot be shown" in r.text, name
     put(folder, "word97.doc")
-    monkeypatch.setattr(app_module, "MAX_OFFICE_BYTES", 1000)
+    monkeypatch.setattr(libraryroutes, "MAX_OFFICE_BYTES", 1000)
     r = page(client, "comics", "word97.doc")
     assert r.status_code == 200 and "too large to show here" in r.text
 
@@ -107,7 +106,7 @@ def test_a_reader_bug_is_an_info_page_not_a_500(lib, monkeypatch):
 
     def boom(path):
         raise IndexError("a bug")
-    monkeypatch.setattr(app_module.officedoc, "read_document", boom)
+    monkeypatch.setattr(libraryroutes.officedoc, "read_document", boom)
     r = page(client, "comics", "word97.doc")
     assert r.status_code == 200 and "cannot be shown here" in r.text
 
