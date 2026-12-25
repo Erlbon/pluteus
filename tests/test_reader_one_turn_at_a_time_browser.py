@@ -37,7 +37,6 @@ def quick_taps(page, gap_ms):
 
 def test_a_second_tap_while_the_next_chapter_loads_does_not_skip_its_first_page(page):
     open_book(page)
-    page.keyboard.press("ArrowRight")
     while page.evaluate(AT)[0] == "Chapter 1":                            # forward into chapter 2 ...
         before = page.evaluate(AT)
         page.keyboard.press("ArrowRight")
