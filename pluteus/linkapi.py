@@ -8,7 +8,8 @@ A server user marked `trusted` (one of the owner's own servers, card 126A) may a
 answered as that user of this server, limited by the link as well (ServerUser.as_user), and an administrator reads as an ordinary user. A name
 that is not a user here, or a name sent on a link that is not trusted, is refused with 403 and a `reason` (`no-user`, `not-trusted`), never read as
 the guest. Without the header the link is the guest it always was. The key reads, and writes one thing only: on a trusted link, the named
-reader's place in a book that reader may open here (/link/v1/progress).
+reader's place in a book that reader may open here (/link/v1/progress). It also reads this server's users, on a trusted link, in a window the
+owner opens by hand (/link/v1/users).
 
   GET /link/v1                              the API version, what is supported, and the libraries this key may open
   GET /link/v1/browse/{library}[/{path}]    one page of a folder as JSON: ?page, ?per_page, ?sort=name|type|size|date, ?dir=desc
@@ -17,7 +18,10 @@ reader's place in a book that reader may open here (/link/v1/progress).
   GET /link/v1/thumb/{library}/{path}?w=    a book's cover as a small JPEG (only when this server has thumbnails on)
   GET|PUT /link/v1/progress/{library}/{path}  the named reader's place ({locator, percent, updated}); PUT {locator, percent, updated} keeps it
                                             unless this server holds one that is as new. Refused (403 `no-reader`) when the call names nobody.
-  POST /link/v1/accept                      {"code": ...} -> {"key": ...}: the one door that needs no key (see accept below)
+  GET /link/v1/users                        {users: [{name, password_hash, roots, adult, upload, notes}]}: for the other server's one-off import of
+                                            users. Only a trusted link, and only for ten minutes after an administrator here opened a copy for it
+                                            (403 `not-trusted`, `no-copy`). Never admin, never `anonymous_user`.
+  POST /link/v1/accept                     {"code": ...} -> {"key": ...}: the one door that needs no key (see accept below)
 
 A listing says, for every entry, `name`, `display`, `dir`, `size`, `mtime` and `adult` (the folder or one above it has the adult marker); a
 file also has its `kind`, an EPUB its `meta` (title, authors, series ...) and a comic its page count `pages`. Adding a field does not change
@@ -183,6 +187,19 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
             return JSONResponse({"ok": True, "stored": await run_in_threadpool(store)}, headers=NO_STORE)
         return JSONResponse(await run_in_threadpool(state.get_progress, user.name, root, path) or {}, headers=NO_STORE)
 
+    async def copy_users(request: Request, server, user):
+        """This server's users, for the other server's one-off import (cards 97, 101A-104A): name, password hash, libraries, adult, upload and notes.
+        Admin is never sent (103B) and neither is the shared login without a password. Only a trusted link, and only while the owner has opened a
+        copy for this server user (state.allow_link_copy: ten minutes): the hashes are what a thief with a key would most like to have."""
+        if not server.trusted:
+            return refused("not-trusted", "this link is not marked as one of this server's own")
+        if not await run_in_threadpool(state.link_copy_open, server.name):
+            return refused("no-copy", "an administrator of this server has not opened a copy of its users for this link")
+        rows = [{"name": u.name, "password_hash": u.password_hash, "roots": list(u.roots), "adult": u.adult, "upload": u.upload, "notes": u.notes}
+                for u in users().values() if u.name != cfg.anonymous_user]
+        log.info("the users of this server were copied over the link of server user %r (%d users)", server.name[:40], len(rows))
+        return JSONResponse({"users": rows}, headers=NO_STORE)
+
     cbz_page, thumb, download = file_handlers(cfg=cfg, lib=lib, meta=meta, make_thumb_in_turn=make_thumb_in_turn)
 
     def a_file(handler):
@@ -203,4 +220,5 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
         Route("/link/v1/cbz/{root}/{path:path}", served(a_file(cbz_page))),
         Route("/link/v1/thumb/{root}/{path:path}", served(a_file(thumb))),
         Route("/link/v1/progress/{root}/{path:path}", served(a_file(place)), methods=["GET", "PUT"]),
+        Route("/link/v1/users", served(copy_users)),
     ]

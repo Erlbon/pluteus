@@ -59,8 +59,17 @@ each reader keeps their own rights. Neither side alone does anything.
     Switching the tick off deletes nothing over there.
   - A place that comes back from the other server is checked like all else (text up to 2048 characters, a number from 0 to 1, a time cut to now) before it is kept.
   - The two servers' clocks decide which place is newer: keep them right (a time server), or an older place can win when two readings are minutes apart.
+- **Copying the users (cards 97 and 101A-105A).** `GET /link/v1/users` hands over each user's name, **password hash**, libraries, adult, upload and notes: never admin, and never
+  `anonymous_user`. It answers only a trusted link, and only while an administrator of the sharing server has opened a copy for that server user by hand (a button on its row,
+  ten minutes, kept in the table `linkcopy`). A closed copy answers 403 `no-copy`, an unmarked link 403 `not-trusted`. The window ends by itself, and revoking the key or removing the
+  server user closes it. The hashes are what a thief with a key would most want (guess the password offline, then sign in, an administrator too), so the window is off unless you
+  open it, and a server you do not run yourself should never get one. On the reading server an import needs the same tick on its side, is started by an administrator, and fetches
+  the users twice: once to show them (no hash reaches the page) and again on saving, so nothing secret passes through the browser. Every row from the other server is checked
+  (a name without a colon, printable and not longer than 200 characters; a hash in scrypt form with limits on its cost; libraries as text; rights as true or false); a row that
+  fails is left out and counted. A name that is already a user here (letter case ignored) is never changed. An imported user is not an administrator, and has no app key.
 - If the key leaks, the thief can name any user of the sharing server and read what that user may read there, within what the link allows, until the key is revoked.
-  It can also write that user's place in any book the user may open there (and so spoil a place, but change nothing else).
+  It can also write that user's place in any book the user may open there (and so spoil a place, but change nothing else). While a copy is open (ten minutes), it can also
+  read every user's password hash.
   The sharing server cannot tell the difference, so give a trusted link only the libraries and adult right you would give that guest anyway.
 - The same name on both servers is the same reader (card 97), and the reading server alone decides who carries a name. Whoever administers the reading server can add a user
   with any name and read as that user here, within the link's limits. Mark only a server whose administrators you trust as you trust this one's.

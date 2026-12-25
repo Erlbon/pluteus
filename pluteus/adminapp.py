@@ -27,7 +27,7 @@ from starlette.middleware import Middleware
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
-from . import __version__, adminweb, cbz, folderpick, linkclient, uploads, useredit, vault
+from . import __version__, adminweb, cbz, folderpick, linkclient, linkimport, uploads, useredit, vault
 from .admin import AdminModel
 from .bodies import read_limited
 from .app import _PLAIN_HOST as PLAIN_HOST
@@ -337,7 +337,7 @@ def create_admin_app(main_app) -> Starlette:
                                                 keys=state.appkey_users(), new_key=new_key,
                                                 address=address, server_users=model.server_users(), link_keys=state.link_keys(),
                                                 invite=invite, linked=state.linked_list(), linked_seen=state.linked_seen_all(),
-                                                linked_trusted=state.linked_trusted()), status_code)
+                                                linked_trusted=state.linked_trusted(), link_copies=state.link_copies()), status_code)
 
     @guarded
     async def users(request, user):
@@ -542,6 +542,81 @@ def create_admin_app(main_app) -> Starlette:
         return done("/users", "linkedtrust")
 
     @guarded
+    async def server_copy(request, user):
+        """Open a copy of this server's users for one own server, for ten minutes (linkapi.copy_users answers only in that time)."""
+        if not config_path:
+            return PlainTextResponse("No configuration file: server users cannot be used here.", 400)
+        name = _first(await form_of(request), "name")
+        server = AdminModel(config_path).server_users().get(name)
+        if server is None or not server.trusted:
+            return PlainTextResponse("No such server user, or it is not marked as one of your own servers.", 400)
+        await run_in_threadpool(state.allow_link_copy, name)
+        log.info("admin %s: a copy of the users opened for server user %r", user.name, name[:40])
+        return done("/users", "copyopen")
+
+    def offered_by(name: str) -> tuple:
+        """(the users the linked server `name` offers, planned against this server's own; how many entries could not be used). Raises
+        linkimport.CopyError in words."""
+        found = state.linked_get(name)
+        if found is None:
+            raise linkimport.CopyError("No such linked server.")
+        if name not in state.linked_trusted():
+            raise linkimport.CopyError("Tick Own server on %s first: users are imported only over a link you marked as one of your own." % name)
+        address, blob, _ = found
+        try:
+            key = st.link_vault().open(blob, "linked", name)["key"]
+        except vault.VaultError as e:
+            raise linkimport.CopyError("The key kept for %s cannot be opened (%s). Link it again with a new invite." % (name, e))
+        rows, unusable = linkimport.fetch(name, address, key)
+        model = AdminModel(config_path)
+        return linkimport.plan(rows, set(model.root_names()), [u.name for u in model.users()]), unusable
+
+    async def import_with(request, user, then):
+        """Run one step of an import (fetch from the linked server named in the form, then `then`) in a worker thread; a refusal is said on the page."""
+        if not config_path:
+            return PlainTextResponse("No configuration file: users cannot be changed here.", 400)
+        form = await form_of(request)
+        try:
+            return await run_in_threadpool(then, _first(form, "name"), form)
+        except (linkimport.CopyError, EditError, ConfigError) as e:
+            return await run_in_threadpool(users_html, user.name, "", str(e), 400)
+        except OSError as e:
+            return await run_in_threadpool(users_html, user.name, "", "The configuration file cannot be written: %s" % e, 500)
+
+    @guarded
+    async def linked_import(request, user):
+        """The users a linked server offers, with what importing each would do here; nothing is written."""
+        def show(name: str, form: dict):
+            rows, unusable = offered_by(name)
+            return HTMLResponse(adminweb.import_page(ctx, name, rows, unusable))
+        return await import_with(request, user, show)
+
+    @guarded
+    async def linked_import_save(request, user):
+        """Import the ticked users (cards 101A-105A). The users are fetched again, so the hashes never pass through the browser."""
+        def save(name: str, form: dict):
+            rows, _ = offered_by(name)
+            chosen, imported, skipped, failed, new_cfg = set(form.get("user", [])), [], [], [], None
+            model = AdminModel(config_path)
+            for r in rows:
+                if r["name"] not in chosen:
+                    continue
+                if r["exists"]:
+                    skipped.append(r["name"])
+                    continue
+                try:
+                    new_cfg = model.import_user(r["name"], r["password_hash"], r["roots"], r["adult"], r["upload"], r["notes"])
+                except EditError as e:
+                    failed.append((r["name"], str(e)))
+                else:
+                    imported.append((r["name"], r["dropped"]))
+            if new_cfg is not None:
+                auth.set_users(new_cfg.users)           # in force at once, as for a user added on this page
+            log.info("admin %s: %d user(s) imported from linked server %r", user.name, len(imported), name[:40])
+            return HTMLResponse(adminweb.import_done_page(ctx, name, imported, skipped, failed))
+        return await import_with(request, user, save)
+
+    @guarded
     async def unlink_server(request, user):
         name = _first(await form_of(request), "name")
         await run_in_threadpool(state.linked_delete, name)
@@ -620,6 +695,9 @@ def create_admin_app(main_app) -> Starlette:
         Route("/users/linked", link_server, methods=["POST"]),
         Route("/users/linked/seen", linked_seen, methods=["POST"]),
         Route("/users/linked/trust", linked_trust, methods=["POST"]),
+        Route("/users/linked/import", linked_import, methods=["POST"]),
+        Route("/users/linked/import/save", linked_import_save, methods=["POST"]),
+        Route("/users/server/copy", server_copy, methods=["POST"]),
         Route("/users/linked/remove", unlink_server, methods=["POST"]),
         Route("/", status), Route("/about", about), Route("/logout", logout, methods=["POST"]), Route("/security", security),
         Route("/libraries", libraries), Route("/libraries/add", library_add, methods=["POST"]),

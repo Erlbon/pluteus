@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS appkeys (username TEXT PRIMARY KEY, secret TEXT NOT N
 CREATE TABLE IF NOT EXISTS linkkeys (
     username TEXT PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created REAL NOT NULL, last_seen REAL);
 CREATE TABLE IF NOT EXISTS linkinvites (username TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS linkcopy (username TEXT PRIMARY KEY, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkedservers (
     name TEXT PRIMARY KEY, address TEXT NOT NULL, blob BLOB NOT NULL, key_id TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS linkedseen (name TEXT NOT NULL, username TEXT NOT NULL, PRIMARY KEY (name, username));
@@ -353,8 +354,9 @@ class StateDB:
         return {r[0]: (r[1], r[2], r[3]) for r in self._all("SELECT username, prefix, created, last_seen FROM linkkeys")}
 
     def revoke_link_key(self, username: str) -> int:
-        """Take a server user's access away: its key, and an invite not yet used (which would give a new key)."""
+        """Take a server user's access away: its key, an invite not yet used (which would give a new key) and an open copy of the users."""
         self._write("DELETE FROM linkinvites WHERE username=?", (username,))
+        self._write("DELETE FROM linkcopy WHERE username=?", (username,))
         return self._write("DELETE FROM linkkeys WHERE username=?", (username,))
 
     def purge_link_keys(self, existing) -> None:
@@ -388,6 +390,24 @@ class StateDB:
                 elif expires <= now:
                     self._db.execute("DELETE FROM linkinvites WHERE username=?", (username,))
         return found
+
+    # ---- a copy of this server's users, for the other server's one-off import (cards 97, 101A): open for a server user until a time, by hand ----
+    LINK_COPY_SECONDS = 600
+
+    def allow_link_copy(self, username: str, now=None) -> float:
+        """Let the server user's key fetch this server's users (names, rights and password hashes) for LINK_COPY_SECONDS. Returns when it ends."""
+        until = (time.time() if now is None else now) + self.LINK_COPY_SECONDS
+        self._write("INSERT OR REPLACE INTO linkcopy VALUES (?,?)", (username, until))
+        return until
+
+    def link_copy_open(self, username: str, now=None) -> bool:
+        row = self._one("SELECT expires FROM linkcopy WHERE username=?", (username,))
+        return row is not None and row[0] > (time.time() if now is None else now)
+
+    def link_copies(self, now=None) -> dict:
+        """{server user name: when its copy window ends} for the windows that are open."""
+        now = time.time() if now is None else now
+        return {r[0]: r[1] for r in self._all("SELECT username, expires FROM linkcopy") if r[1] > now}
 
     # ---- linked servers: the other pluteus servers this one reads from. The key is sealed by the caller (vault.py); this only stores it ----
     def linked_put(self, name: str, address: str, blob: bytes, key_id: str, now=None) -> None:

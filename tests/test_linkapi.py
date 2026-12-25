@@ -1,5 +1,6 @@
 """The /link/v1 API: another pluteus server's key opens it and nothing else, and what it gets is only what that server user was given."""
 import http.server
+import json
 import re
 import sqlite3
 import threading
@@ -12,7 +13,7 @@ from conftest import basic
 from epub_factory import make_epub
 from starlette.testclient import TestClient
 
-from pluteus import linkclient, linkedroutes
+from pluteus import linkclient, linkedroutes, linkimport
 from pluteus import state as state_module
 from pluteus.adminapp import create_admin_app
 from pluteus.app import create_app
@@ -934,3 +935,87 @@ def test_a_place_saved_before_the_link_was_trusted_goes_over_when_its_book_is_op
     admin.post("/users/linked/trust", content="name=Home", headers=ADMIN)                                    # trust off: what waited is a place from before the trust
     admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
     assert here.linked_waiting(10) == []
+
+
+# ---- step 6: importing users over a trusted link (cards 97, 101A-105A) ----------------------------------------------------------------------
+def copy_pair(tmp_path, monkeypatch):
+    """Home (sharing) has the users alice (an administrator, as on the other server), carol (books and comics, no uploads, may write notes, an
+    administrator), dave (adult, books), erin (every library) and visitor (the shared login without a password), and the server user "own", marked as
+    one of its owner's own servers. The receiving server has only alice and the library books, is linked to Home and has ticked its side.
+    Returns (receiving app, its site, its admin page, Home's app, Home's admin page)."""
+    (tmp_path / "sharing" / "comics").mkdir(parents=True)
+    users = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = [%s]\n%s\n' % (name, hash_password("pw-" + name, n=2 ** 4), roots, more)
+                    for name, roots, more in (("carol", '"books", "comics"', "upload = false\nnotes = true\nadmin = true\n"), ("dave", '"books"', "adult = true\n"),
+                                              ("erin", '"*"', ""), ("frank", '"books"', ""), ("visitor", '"books"', "")))
+    home, home_site, home_admin = server(tmp_path, "sharing", '%s[[roots]]\nname = "comics"\npath = "%s"\n\n[[server_users]]\nname = "own"\nroots = ["books"]\n'
+                                         'trusted = true\n' % (users, str(tmp_path / "sharing" / "comics").replace("\\", "/")), options='anonymous_user = "visitor"')
+    key = accept(home_site, invite_for(home_admin, "own")).json()["key"]
+    receiving, site, admin = server(tmp_path, "receiving", '[[server_users]]\nname = "frank"\n')                    # a name that Home's frank cannot have here
+    vlt = receiving.state.link_vault()
+    receiving.state.state.linked_put("Home", "http://testserver:8080", vlt.seal({"key": key}, "linked", "Home"), vlt.key_id)
+    link_to(monkeypatch, home_site)
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    return receiving, site, admin, home, home_admin
+
+
+def test_the_users_of_a_trusted_link_are_copied_only_while_the_owner_has_opened_a_copy_and_an_import_adds_the_ticked_ones_with_their_password(tmp_path, monkeypatch):
+    receiving, site, admin, home, home_admin = copy_pair(tmp_path, monkeypatch)
+    here, there = tmp_path / "receiving" / "config.toml", tmp_path / "sharing" / "config.toml"
+    own_alice = load_config(str(here)).users["alice"].password_hash
+
+    def ask():
+        return admin.post("/users/linked/import", content="name=Home", headers=ADMIN)
+
+    def save(*chosen):
+        return admin.post("/users/linked/import/save", content=urlencode([("name", "Home")] + [("user", n) for n in chosen]), headers=ADMIN)
+    closed = ask()
+    assert closed.status_code == 400 and "has not opened a copy of its users" in closed.text                  # nothing is handed over until the owner opens a copy
+    assert save("carol").status_code == 400 and set(load_config(str(here)).users) == {"alice"}
+    assert home_admin.post("/users/server/copy", content="name=own", headers=ADMIN).status_code == 303
+    assert "own" in home.state.state.link_copies() and "open until" in home_admin.get("/users", headers=ADMIN).text
+    shown = ask()
+    assert shown.status_code == 200 and all(n in shown.text for n in ("carol", "dave", "erin")) and "scrypt$" not in shown.text
+    assert "already a user here" in shown.text and "comics" in shown.text and "visitor" not in shown.text    # alice stays, the folder with no match is shown before saving
+    done = save("carol", "frank", "dave", "alice", "mallory")
+    assert done.status_code == 200 and "carol (left out: comics)" in done.text and "Already users here, left as they were: alice" in done.text
+    assert "Not imported: frank (" in done.text                                                                # one that cannot be added does not stop the others
+    users = load_config(str(here)).users
+    assert set(users) == {"alice", "carol", "dave"}                                                            # erin was not ticked, mallory was not offered
+    carol, dave, theirs = users["carol"], users["dave"], load_config(str(there)).users
+    assert (carol.roots, carol.upload, carol.notes, carol.adult, carol.admin) == (("books",), False, True, False, False)    # admin never comes along
+    assert (dave.roots, dave.adult, dave.admin) == (("books",), True, False)
+    assert carol.password_hash == theirs["carol"].password_hash and users["alice"].password_hash == own_alice
+    assert site.get("/", headers=basic("carol", "pw-carol")).status_code == 200                                # the same password, in force at once
+    assert site.get("/", headers=basic("carol", "wrong-password")).status_code == 401
+    assert "/users/linked/import" in admin.get("/users", headers=ADMIN).text
+    admin.post("/users/linked/trust", content="name=Home", headers=ADMIN)
+    assert "Tick Own server" in ask().text and "/users/linked/import'" not in admin.get("/users", headers=ADMIN).text
+    admin.post("/users/linked/trust", content="name=Home&trusted=on", headers=ADMIN)
+    home.state.state.allow_link_copy("own", now=time.time() - 700)                                             # the window ended ten minutes ago
+    assert "has not opened a copy" in ask().text
+    home_admin.post("/users/server/copy", content="name=own", headers=ADMIN)
+    assert ask().status_code == 200
+    home_admin.post("/users/server/trusted", content="name=own", headers=ADMIN)                                # an open copy on a link that is not one of its own
+    assert home_admin.post("/users/server/copy", content="name=own", headers=ADMIN).status_code == 400          # and none is offered for one
+    refused = ask()
+    assert refused.status_code == 400 and "has not marked this link as one of its own" in refused.text
+    home.state.state.revoke_link_key("own")
+    assert not home.state.state.link_copy_open("own")                                                          # a new key does not inherit an open window
+
+
+def test_what_a_linked_server_hands_over_is_checked_row_by_row_and_a_name_that_is_here_is_never_written_over(monkeypatch):
+    good = {"name": "carol", "password_hash": hash_password("x", n=2 ** 4), "roots": ["books", "gone"], "adult": False, "upload": True, "notes": False}
+    slow = "scrypt$1048576$8$1$" + "00" * 16 + "$" + "00" * 32                                                 # a hash that would make every login work for ever
+    rows = [good, {**good, "name": "bad:name"}, {**good, "name": "slow", "password_hash": slow}, {**good, "name": "plain", "password_hash": "hunter2"},
+            {**good, "name": "weird", "adult": "yes"}, {**good, "name": "mixed", "roots": "books"}, "nonsense", {**good, "name": "Carol2", "roots": ["*"]}]
+    answer = [(200, json.dumps({"users": rows}).encode())]
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: answer[0])
+    got, unusable = linkimport.fetch("Home", "http://x:1", "key")
+    assert [r["name"] for r in got] == ["carol", "Carol2"] and unusable == 6
+    planned = linkimport.plan([*got, {**good, "name": "Alice"}], {"books"}, ["alice"])
+    assert [(p["name"], p["roots"], p["dropped"], p["exists"]) for p in planned] == [
+        ("carol", ("books",), ("gone",), False), ("Carol2", ("*",), (), False), ("Alice", ("books",), ("gone",), True)]    # "every library" stays; letter case does not make a second user
+    for body in (b"<html>", b'{"users": "all"}', b'{"people": []}'):
+        answer[0] = (200, body)
+        with pytest.raises(linkimport.CopyError):
+            linkimport.fetch("Home", "http://x:1", "key")

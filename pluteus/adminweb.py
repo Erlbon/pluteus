@@ -29,7 +29,8 @@ FLASH = {
     "unlinked": "Removed here. To cut that server off at its own end, revoke the key there.",
     "linkedseen": "Saved. Only the ticked users see that server's folders from the home page.",
     "linkedtrust": "Saved. When it is ticked, this server tells that server who is reading; it counts only if that server has marked this link as its own.",
-    "servertrust": "Saved. In force now.", "debugon": "Debug logging is on for 15 minutes.",
+    "servertrust": "Saved. In force now.",
+    "copyopen": "A copy of this server's users is open for ten minutes: the administrator of that server can now import them.", "debugon": "Debug logging is on for 15 minutes.",
     "debugoff": "Debug logging is off.", "debugcleared": "The debug lines are cleared.", "stopped": "That stream is stopped.",
 }
 
@@ -493,9 +494,10 @@ def _new_key_box(new_key: tuple, address: str) -> str:
                 % (escape(secret), escape(name), escape(address), escape(address), escape(secret), escape(address), escape(address), escape(secret)))
 
 
-def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> str:
+def _server_users_box(server_users: dict, link_keys: dict, root_names: list, copying: dict) -> str:
     """One row per server user: its folders and rights, the first characters of its key, when it was last used, Make an invite, Revoke and
-    Remove. A key is shown only that way, never in full. Below: the form that adds one."""
+    Remove. A key is shown only that way, never in full. An own server also has the button that opens a copy of the users for ten minutes
+    (copying: when each open one ends). Below: the form that adds one."""
     rows = []
     for name, s in server_users.items():
         invite = _post("/users/server/invite", {"name": name}, "Make an invite")
@@ -505,6 +507,10 @@ def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> 
         own = ("<form class='pl-admin-form' method='post' action='/users/server/trusted'><input type='hidden' name='name' value='%s'>"
                "<label class='pl-check'><input type='checkbox' name='trusted'%s> One of my own servers: it may say who is reading</label>"
                "<button class='pl-btn pl-btn-small' type='submit'>Save</button></form>" % (escape(name), " checked" if s.trusted else ""))
+        if s.trusted:
+            until = copying.get(name)
+            own += (_post("/users/server/copy", {"name": name}, "Open a copy of the users for %d minutes" % (StateDB.LINK_COPY_SECONDS // 60))
+                    + (" <span class='pl-muted'>open until %s</span>" % time.strftime("%H:%M", time.localtime(until)) if until else ""))
         if name in link_keys:
             prefix, made, seen = link_keys[name]
             key = "<code>%s&hellip;</code> <span class='pl-muted'>made %s</span>" % (escape(prefix), escape(ago(made)))
@@ -531,9 +537,13 @@ def _server_users_box(server_users: dict, link_keys: dict, root_names: list) -> 
             "stays closed unless the file names that user. The other server may also save that user's reading place in a book the user may "
             "open here, under the user's name; it can write nothing else. Both servers must agree: this tick here, and the tick "
             "&ldquo;tell it who is reading&rdquo; on the other server. Leave it off for a friend's server: it then reads as the one guest.</p>"
+            "<p class='pl-muted'><b>Open a copy of the users</b> (own servers only) lets that server fetch this server's users: their names, "
+            "folders, rights (never admin) and <b>password hashes</b>, so its administrator can import them there. It closes by itself after "
+            "%d minutes. A hash is not a password, but anyone who gets it can try to guess the password offline, so open it only when you are "
+            "about to import, and not for a server you do not run yourself.</p>"
             "<p class='pl-muted'><b>Make an invite</b> and paste it on the other server (Linked servers, below). "
             "It works once and for %d minutes; the two servers then swap the key themselves, so nobody copies it. A key this server user "
-            "already has stops working when the new one is made.</p>" % (StateDB.LINK_INVITE_SECONDS // 60))
+            "already has stops working when the new one is made.</p>" % (StateDB.LINK_COPY_SECONDS // 60, StateDB.LINK_INVITE_SECONDS // 60))
     return _box("Server users", table + add + note)
 
 
@@ -567,7 +577,8 @@ def _linked_servers_box(linked: dict, usernames: list, seen: dict, trusted: set)
     """The servers this one is linked to: their address, when they were linked, who sees them and whether they are told who is reading. The key
     that was swapped is never shown."""
     rows = [[escape(name), "<code>%s</code>" % escape(address), escape(ago(made)), _seen_by(name, usernames, seen.get(name, set())), _tell_who(name, name in trusted),
-             _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key and the reading places in its books are deleted here." % name, True)]
+             (_post("/users/linked/import", {"name": name}, "Import users") if name in trusted else "")
+             + _post("/users/linked/remove", {"name": name}, "Remove", "Remove %s? Its key and the reading places in its books are deleted here." % name, True)]
             for name, (address, made) in linked.items()]
     table = _table(["Name", "Address", "Linked", "Seen by", "Own server", ""], rows, "No linked servers.", labels=True)
     paste = ("<form class='pl-admin-form' method='post' action='/users/linked'>"
@@ -584,14 +595,49 @@ def _linked_servers_box(linked: dict, usernames: list, seen: dict, trusted: set)
             "as the user of the same name: that user must exist there, and only what both the link and that user may open is shown. "
             "The place a user saves in a book of that server also goes to it, under the user's name (a place it could not take is sent "
             "again soon after it answers; places saved here before the tick go over when each book is next opened). "
-            "Someone who signed in nowhere (<code>anonymous_user</code>) is never named. Linking again with a new invite starts with the tick off.</p>")
+            "Someone who signed in nowhere (<code>anonymous_user</code>) is never named. Linking again with a new invite starts with the tick off.</p>"
+            "<p class='pl-muted'><b>Import users</b> (own servers only) copies chosen users of that server here once, with the same password. "
+            "It works only while an administrator there has opened a copy for this link (its Users page, ten minutes).</p>")
     return _box("Linked servers", table + paste + note)
+
+
+def import_page(ctx: Ctx, name: str, rows: list, unusable: int) -> str:
+    """What a linked server offers to copy and what importing each user would do here (cards 101A-105A), with a tick for each new one. The hashes
+    never reach this page: the save fetches the users again from the other server."""
+    def line(r: dict) -> list:
+        if r["exists"]:
+            return [USER_ICON + escape(r["name"]), "", "", "<span class='pl-muted'>already a user here: left as it is</span>"]
+        rights = ", ".join(word for word, on in (("adult", r["adult"]), ("uploads", r["upload"]), ("notes", r["notes"])) if on)
+        return ["<label class='pl-check'><input type='checkbox' name='user' value='%s' checked> %s</label>" % (escape(r["name"]), USER_ICON + escape(r["name"])),
+                roots_cell(r["roots"]), escape(", ".join(r["dropped"])) or "&ndash;", escape(rights) or "&ndash;"]
+    table = _table(["User", "Folders here", "Left out: no folder of that name here", "Rights"], [line(r) for r in rows], "%s offers no users." % name, labels=True)
+    form = ("<form class='pl-admin-form' method='post' action='/users/linked/import/save'><input type='hidden' name='name' value='%s'>%s%s</form>"
+            % (escape(name), table, "<button class='pl-btn pl-btn-primary' type='submit'>Import the ticked users</button>" if any(not r["exists"] for r in rows) else ""))
+    notes = ("<p class='pl-muted'>An imported user signs in here with the password the user has on %s; a password changed later on one server is not "
+             "changed on the other. Folders are matched by name. Adult, uploads and notes come along, admin never (give it on the Users page), and so "
+             "do not app keys: the user makes new ones. A name that is already a user here is left as it is.%s</p>"
+             % (escape(name), " %d entr%s from %s could not be used and %s left out." % (unusable, "y" if unusable == 1 else "ies", escape(name), "is" if unusable == 1 else "are")
+                if unusable else ""))
+    return page(ctx, "Import users from " + name, "users", form + notes + "<p><a href='/users'>Back to Users</a></p>")
+
+
+def import_done_page(ctx: Ctx, name: str, imported: list, skipped: list, failed: list) -> str:
+    """What an import did: the users added (and the folders left out for each), the ones that were already here, and the ones that could not be added."""
+    def names(items: list) -> str:
+        return ", ".join(escape(i) for i in items)
+    out = ["<p>Imported from %s: %s.</p>" % (escape(name), names([n + (" (left out: %s)" % ", ".join(d) if d else "") for n, d in imported]) or "nobody")]
+    if skipped:
+        out.append("<p>Already users here, left as they were: %s.</p>" % names(skipped))
+    if failed:
+        out.append("<p class='pl-error'>Not imported: %s.</p>" % names(["%s (%s)" % (n, why) for n, why in failed]))
+    return page(ctx, "Import users from " + name, "users", "".join(out) + "<p><a href='/users'>Back to Users</a></p>")
 
 
 def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = "", error: str = "",
                can_edit: bool = True, keys: dict | None = None, new_key: tuple | None = None,
                address: str = "", server_users: dict | None = None, link_keys: dict | None = None,
-               invite: tuple | None = None, linked: dict | None = None, linked_seen: dict | None = None, linked_trusted: set | None = None) -> str:
+               invite: tuple | None = None, linked: dict | None = None, linked_seen: dict | None = None, linked_trusted: set | None = None,
+               link_copies: dict | None = None) -> str:
     if not can_edit:
         return page(ctx, "Users", "users", "<p>This server was started without a configuration file, so users cannot be "
                     "changed here.</p>", flash, error)
@@ -626,5 +672,5 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
             "<code>config.toml</code> and need a restart.</p>")
     shown = (_new_key_box(new_key, address) if new_key else "") + (_new_invite_box(*invite) if invite else "")
     return page(ctx, "Users", "users", shown + _box("Users", table + note) + _box("Add a user", add)
-                + _server_users_box(server_users or {}, link_keys or {}, root_names)
+                + _server_users_box(server_users or {}, link_keys or {}, root_names, link_copies or {})
                 + _linked_servers_box(linked or {}, [u.name for u in users], linked_seen or {}, linked_trusted or set()), flash, error)

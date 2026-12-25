@@ -132,6 +132,17 @@ A user then reads there as the user of the same name, and sees only what both th
 have the right. A name that is not a user there is refused ("Home has no user named bob"). Administrators read as ordinary users, so a `.private` folder opens only
 for a user the file names. Someone who signed in nowhere (`anonymous_user`) is never named. Linking again with a new invite starts with the second tick off.
 
+On a link marked on both sides you can also **import users** from the other server, so the same names exist on both:
+
+1. On the server that shares, select **Open a copy of the users for 10 minutes** on the server user's row. It closes by itself.
+2. On the other server, select **Import users** on the linked server's row. The list shows each user, the folders that match by name, the folders that have no match
+   here (left out), and the rights. A name that is already a user here is left as it is.
+3. Untick anyone you do not want, then select **Import the ticked users**.
+
+An imported user signs in with the same password as on the other server (a password changed later on one server is not changed on the other). Adult, uploads and notes
+come along. Administrator never does (give it on this page), and neither do app keys: the user makes new ones. The copy hands over password hashes, so open it only
+for a server you run yourself.
+
 > [!WARNING]
 > Give an invite only to the administrator of the other server. A person with the code can read the libraries of that server user.
 > **Revoke** stops the link at once.

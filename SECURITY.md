@@ -56,5 +56,8 @@ Only the latest release gets fixes. With `update_check = true`, the admin page s
   sharing server answers as its user of the same name, limited by the link as well. Administrators read as ordinary users. The reading server also sends that user's
   reading place in a book to the sharing server, which keeps it under that name: the one thing a link key may write. A stolen key then lets a thief name any
   user of the sharing server, read what that user may read and spoil that user's place in a book. Revoke the key, and give a trusted link only what you would give its guest anyway.
+- **Importing users** over a trusted link copies users, with their **password hashes**, from the sharing server to the reading one. It works only for ten minutes after an
+  administrator of the sharing server has opened a copy by hand, and never for a link that is not marked as your own. While it is open, a stolen key could read every user's
+  hash and guess the passwords offline. Open it only for a server you run yourself, and only when you are about to import.
 
 For the technical details, read [How Pluteus protects the server](https://github.com/Erlbon/pluteus/blob/main/docs/security-design.md).
