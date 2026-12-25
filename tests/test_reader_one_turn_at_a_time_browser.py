@@ -27,6 +27,13 @@ def settle(page, before):
     page.wait_for_timeout(1200)
 
 
+def hold_next_turn(page, ms):
+    # Once the page is idle the chapter step is over in 24 to 76 ms, shorter than the gap between two Playwright clicks (48 to 91 ms), and
+    # a tap after a finished turn rightly turns a page. So the step is held open: the second tap always lands while it runs.
+    page.evaluate("ms => { const next = ePub.Rendition.prototype.next;"
+                  " ePub.Rendition.prototype.next = function () { return next.call(this).then(r => new Promise(done => setTimeout(() => done(r), ms))); }; }", ms)
+
+
 def quick_taps(page, gap_ms):
     box = page.locator(".pl-reader-stage").bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + 0.7 * box["height"]
@@ -46,6 +53,7 @@ def test_a_second_tap_while_the_next_chapter_loads_does_not_skip_its_first_page(
     settle(page, before)
     last = page.evaluate(AT)
     assert last[0] == "Chapter 1" and last[1] > 0
+    hold_next_turn(page, 1500)
     quick_taps(page, 40)                                                   # the second tap lands while chapter 2 is loading
     page.wait_for_timeout(3000)
     assert page.evaluate(AT) == ["Chapter 2", 0]                           # chapter 2's first page, not its second
