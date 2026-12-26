@@ -93,9 +93,9 @@ class AdminModel:
         self._check_password(password, again)
         return useredit.add_user(self.path, name, hash_password(password), tuple(roots), adult, upload, admin, notes)
 
-    def import_user(self, name: str, password_hash: str, roots=(), adult: bool = False, upload: bool = True, notes: bool = False) -> Config:
-        """A user copied from a linked server, with the password hash it has there (card 101A). Never an admin (103B)."""
-        return useredit.add_user(self.path, name, password_hash, tuple(roots), adult, upload, False, notes)
+    def import_users(self, rows: list) -> tuple:
+        """Users copied from a linked server, with the password hash they have there (card 101A). See useredit.import_users."""
+        return useredit.import_users(self.path, rows)
 
     def change_password(self, name: str, password: str, again: str) -> Config:
         self._check_password(password, again)

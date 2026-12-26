@@ -40,7 +40,7 @@ def fake_net(monkeypatch):
 
 
 def client(cfg, where):
-    return TestClient(create_app(cfg), client=where, follow_redirects=False)
+    return TestClient(create_app(cfg), base_url="http://127.0.0.1:8080", client=where, follow_redirects=False)
 
 
 def test_on_the_machine_itself_it_opens_without_a_login(tmp_path, fake_net):
@@ -68,6 +68,14 @@ def test_a_request_through_a_proxy_is_never_local(tmp_path, fake_net, header):
     """Caddy or nginx on the same machine makes every visitor come from 127.0.0.1."""
     c = client(make_cfg(tmp_path), LOCAL)
     assert c.get("/status", headers={header: "203.0.113.9"}).status_code == 401
+
+
+def test_a_proxy_that_sends_no_such_header_is_known_by_the_name_in_the_address_or_by_allowed_hosts(tmp_path, fake_net):
+    cfg = make_cfg(tmp_path)
+    c = client(cfg, LOCAL)
+    for host, code in (("books.example.org", 401), ("192.168.1.38:8080", 401), ("localhost:8080", 200), ("[::1]:8080", 200)):
+        assert c.get("/status", headers={"host": host}).status_code == code, host
+    assert client(replace(cfg, allowed_hosts=("books.example.org",)), LOCAL).get("/status").status_code == 401     # nginx hides the name: Host is 127.0.0.1
 
 
 def test_with_trust_proxy_on_nobody_is_local(tmp_path, fake_net):

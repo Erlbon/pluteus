@@ -315,8 +315,8 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
         name = s.get("name", "")
         if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
             raise ConfigError("server user name %r must use only letters, digits, - and _" % name)
-        if name in users or name in server_users:
-            raise ConfigError("server user %r has the same name as another user" % name)
+        if name.casefold() in {n.casefold() for n in (*users, *server_users)}:       # a .private file names people in any letter case
+            raise ConfigError("server user %r has the same name as another user (upper and lower case count as the same)" % name)
         where = "server user %r" % name
         server_users[name] = ServerUser(name, _allowed_roots(s, roots, where), _flag(s, "adult", False, where), _flag(s, "video", False, where),
                                         _flag(s, "trusted", False, where))

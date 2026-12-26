@@ -225,6 +225,7 @@ def test_a_browser_that_sends_no_origin_or_referer_signs_in_with_the_form_token(
     token = page.text.split("name='form_token' value='")[1].split("'")[0]
     assert token and client.cookies.get("pluteus_login_form") == token
     creds = {"username": "alice", "password": "pw-alice"}
+    assert post(client, "/login", dict(creds, form_token="wr\u00f8ng"), origin=None).status_code == 403                 # not ASCII: refused, not an error
     assert post(client, "/login", dict(creds, form_token="wrong"), origin=None).status_code == 403
     assert "refused POST /login as cross-site" in caplog.text and "token=wrong" in caplog.text
     assert post(client, "/login", dict(creds, form_token=token), origin="http://evil.example").status_code == 403

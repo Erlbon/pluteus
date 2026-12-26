@@ -584,11 +584,15 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
 
     def local_visit(request: Request) -> bool:
         """Opened on this machine itself (a browser on the phone that runs pluteus), not through a proxy. A reverse proxy on the
-        same machine makes every visitor look local, so any proxy header, or trust_proxy being on, means "not local"."""
-        if cfg.trust_proxy or any(h in request.headers for h in _PROXY_HEADERS):
+        same machine makes every visitor look local, so any proxy header, trust_proxy being on, or another name in the address means "not
+        local". A proxy that sends no such header and hides the name as well (nginx as it comes) needs allowed_hosts for the login to work, so
+        that being set means "not local" too."""
+        if cfg.trust_proxy or cfg.allowed_hosts or any(h in request.headers for h in _PROXY_HEADERS):
             return False
         try:
-            return bool(request.client) and ipaddress.ip_address(request.client.host).is_loopback
+            name = request.url.hostname or ""
+            return bool(request.client) and ipaddress.ip_address(request.client.host).is_loopback \
+                and (name == "localhost" or ipaddress.ip_address(name).is_loopback)
         except ValueError:
             return False
 
@@ -675,12 +679,13 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             return True
         sent = request.headers.get("origin") or request.headers.get("referer") or ""
         cookie, echoed = request.cookies.get(LOGIN_FORM_COOKIE, ""), form.get("form_token", "")
-        if sent in ("", "null") and cookie and hmac.compare_digest(cookie, echoed):
+        matched = bool(cookie) and hmac.compare_digest(cookie.encode("utf-8"), echoed.encode("utf-8"))
+        if sent in ("", "null") and matched:
             return True                         # no Origin or Referer at all: the token vouches for the form
         log.warning("refused POST /login as cross-site: origin=%r referer=%r host=%r sec-fetch-site=%r token=%s",
                     request.headers.get("origin"), request.headers.get("referer"), request.headers.get("host"),
                     request.headers.get("sec-fetch-site"),
-                    "matched" if cookie and hmac.compare_digest(cookie, echoed) else ("no cookie" if not cookie else "wrong"))
+                    "matched" if matched else ("no cookie" if not cookie else "wrong"))
         return False
 
     async def login_submit(request: Request):
@@ -2025,7 +2030,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             sections = (([(web.RECENT_TITLE, recent)] if recent else []) + ([("Read next", nxt)] if nxt else [])
                         + [("Libraries", libs)])
             return ereader.page(title, "Tap a folder to open it, a book to download it.", sections, [])
-        listing = lib.list_dir(user, root, parts, False, False)
+        listing = opds.linkable(lib.list_dir(user, root, parts, False, False))
         pages = max(1, -(-len(listing) // ereader.PER_PAGE))
         page = min(max(1, page), pages)
         shown = lib.with_stats(listing[(page - 1) * ereader.PER_PAGE: page * ereader.PER_PAGE])
@@ -2064,7 +2069,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                         out.append((row["root"], parts, info, row["added"]))
                         continue
                     try:                                    # a folder on the shelf: the books directly inside it, in its order
-                        listing = lib.list_dir(user, row["root"], parts, cfg.show_all_files, False)
+                        listing = opds.linkable(lib.list_dir(user, row["root"], parts, cfg.show_all_files, False))
                     except (NotFound, PathError, OSError):
                         continue
                     taken = 0
@@ -2083,6 +2088,11 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                     return lib.file_info(user, root, parts, cfg.show_all_files) if lib.has_root(user, root) else None
                 except (NotFound, PathError, OSError):
                     return None
+
+            @staticmethod
+            def gone(user, root: str, parts) -> bool:
+                """Deleted, moved or no longer this user's to open; not a library that is only away for now."""
+                return not lib.has_root(user, root) or (not lib.out_of_reach(user, root, parts) and KoboLibrary.file(user, root, parts) is None)
 
             @staticmethod
             def meta(info) -> dict:

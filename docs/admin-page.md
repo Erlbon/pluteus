@@ -53,7 +53,7 @@ A dot beside the version shows the result:
 ### The status page for the addresses
 
 The address `http://127.0.0.1:8080/status` on the server shows every address of the server with a QR code. It also shows the port, the
-libraries and the last 20 lines of the log. On the server itself it needs no login. From other computers only administrators can open it.
+libraries and the last 20 lines of the log. On the server itself it needs no login, unless `trust_proxy` or `allowed_hosts` is set. From other computers only administrators can open it.
 This page is new in the version after 0.9.30.
 
 ## Libraries

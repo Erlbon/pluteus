@@ -97,6 +97,10 @@ is never followed.
 - A linked server shows only to the users ticked for it (or Everyone) on the admin Users tab. Anyone else gets "not found", also by direct address. Nobody is ticked at first.
 - Everyone who sees it reads as one guest of the other server, unless the link is a trusted one (above). So the 18+ rule is kept here too: a user without the adult right gets no entry and no folder the other server marks `adult`, and a file is passed through only when its folder is not marked.
 - The other server's answers are not trusted. File names, book details and page counts are checked on the way in. A download is passed through with only a few of its headers taken, in a fixed form. Its type is always `application/octet-stream`, the file name is made here, and `X-Content-Type-Options: nosniff` is added. A cover or a comic page keeps its type only if it is a plain picture type.
+- A linked server that hangs cannot stop this one: at most six calls for readers go to one server at a time, the rest wait without holding a thread. A small answer has 30 seconds in
+  all, and a file that comes slower than 1 KB a second is given up.
+- A folder counts as adult by its real place as well: a link (junction, symbolic link) into an adult folder is marked in the listing, and a file reached that way carries
+  the header `X-Pluteus-Adult`, which the reading server obeys.
 - Of the browser's request headers only `Range`, `If-Range` and `If-None-Match` go on. The key goes only to the address the administrator linked.
 - The place in a linked book is kept here, per user, and is sent to the other server only on a trusted link (above). A place can be saved only for a book the user opened. The adult mark of the book's folder is stored with it, because the home page asks no other server: a user without the adult right, or no longer ticked, does not see the book on the home page and cannot read or write its place. If the other server marks a folder later, the title leaves the home page when the user next tries to open the book.
 
@@ -133,6 +137,8 @@ Listing every file means serving files from the same web address as the login, s
 - Downloads are always attachments, named with a sanitised local name.
 - Only images are shown inline: 30 MB at most, with the type Pluteus states, and SVG sandboxed.
 - The text viewer reads at most `text_view_kb` KB of an entry however large it is, so a zip bomb costs one limit's worth of work.
+- Office files are read with limits on the unpacked size and on the number of XML elements, records and table cells, shared by all sheets or slides of a file. At most two
+  are read at a time.
 - An entry that claims or turns out to be larger than the limit is refused. Encrypted entries are listed but never opened.
 - Very large listings show the first 2000 entries. Names are decoded as UTF-8 when the archive did not say.
 

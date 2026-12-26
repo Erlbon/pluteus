@@ -1,9 +1,10 @@
 """Keeps `pluteus serve` running: starts it, writes its output to a log file and starts it again after any exit.
 
 Meant for the Windows scheduled task made by tools/install-task.ps1 (python -m pluteus supervise ...), where nothing
-else restarts a dead server. On Windows the supervisor puts itself and everything it starts into a job object that is
-killed when the supervisor goes away, so stopping the task (or ending the supervisor) can never leave an orphaned
-server holding the port. Standard library only.
+else restarts a dead server. On Windows the supervisor puts each server it starts into a job object that is killed when
+the supervisor goes away, so stopping the task (or ending the supervisor) can never leave an orphaned server holding the
+port. The supervisor itself stays out of it: in the tray it is the same process that opens the browser and the log for the
+user, and those must outlive it. Standard library only.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import time
 from datetime import datetime
 
 CREATE_NO_WINDOW = 0x08000000
+CREATE_SUSPENDED = 0x00000004
 
 
 def _kill_on_close_job():
@@ -45,9 +47,7 @@ def _kill_on_close_job():
 
         k32.CreateJobObjectW.restype = wintypes.HANDLE
         k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
         k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         job = k32.CreateJobObjectW(None, None)
         if not job:
             return None
@@ -55,11 +55,31 @@ def _kill_on_close_job():
         info.Basic.LimitFlags = 0x2000                                  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
             return None
-        if not k32.AssignProcessToJobObject(job, k32.GetCurrentProcess()):
-            return None
         return job
     except Exception:                                  # no job object: the supervisor still works, just without the guarantee
         return None
+
+
+def _start(command: list, out, job) -> subprocess.Popen:
+    """Start the server inside the job. It starts suspended and runs only once it is in there: the one-file exe and a virtual environment's
+    python.exe start a second process at once, and that one belongs to the job only when the first already does."""
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    child = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             creationflags=flags | (CREATE_SUSPENDED if job else 0))
+    if job:
+        import ctypes
+        from ctypes import wintypes
+
+        k32, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+        handle = int(child._handle)
+        k32.AssignProcessToJobObject(job, handle)      # should Windows refuse, the server still runs, just without the guarantee
+        if ntdll.NtResumeProcess(handle):
+            child.kill()
+            child.wait()
+            raise OSError("Windows did not let the new process run")
+    return child
 
 
 def _stamp(message: str) -> bytes:
@@ -126,9 +146,8 @@ def run(config: str, log: str, delay: float = 10.0, max_runs: int | None = None,
 
     The tray (pluteus/tray.py) runs it in a thread and passes `stop` (a threading.Event: set it, and the server is ended and
     run returns) and `on_state(text)`, told "running" at each start and "stopped, starting again in N seconds" after an exit."""
-    job = _kill_on_close_job()                     # noqa: F841 - must stay referenced until we exit
+    job = _kill_on_close_job()
     command = command or own_command() + ["serve", "--config", config]
-    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
     if stop is not None:
         sleep = stop.wait                          # a wait between starts ends at once when stop is set
     say = on_state or (lambda text: None)
@@ -143,8 +162,7 @@ def run(config: str, log: str, delay: float = 10.0, max_runs: int | None = None,
             out.write(_stamp("starting pluteus"))
             out.flush()
             try:
-                child = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                         creationflags=flags)
+                child = _start(command, out, job)
             except OSError as err:
                 out.write(_stamp("could not start: %s" % err))
                 code = -1

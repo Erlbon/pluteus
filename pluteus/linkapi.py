@@ -47,6 +47,7 @@ from .libraryroutes import _page_number, _parts, file_handlers
 log = logging.getLogger("pluteus.linkapi")
 API_VERSION = 1
 READER = "x-pluteus-reader"                       # the name of the reading user, percent-encoded (a user name may hold any character but a colon)
+ADULT = "x-pluteus-adult"                         # on a file that lies in an adult folder, also when a link in another folder leads to it
 MAX_PER_PAGE = 200
 NO_STORE = {"Cache-Control": "no-store"}
 ACCEPT_BODY_LIMIT = 1024
@@ -87,9 +88,9 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
         body = await read_limited(request, ACCEPT_BODY_LIMIT)
         try:
             code = json.loads(body or b"{}").get("code")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             code = None
-        name = await run_in_threadpool(state.take_link_invite, code) if isinstance(code, str) and code else None
+        name = await run_in_threadpool(state.take_link_invite, code) if isinstance(code, str) and code and code.isascii() else None
         if name is None or name not in server_users():
             guesses.failure_ip(ip)
             log.warning("a link invite was refused (wrong, used or expired)")
@@ -208,7 +209,10 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
             parts = _parts(request.path_params["path"])
             if parts and not server.video and kinds.kind_of(parts[-1]) == "video":
                 raise NotFound("video is not shared on this link")
-            return await handler(request, user)
+            got = await handler(request, user)
+            if await run_in_threadpool(lib.leads_to_adult, request.path_params["root"], parts):
+                got.headers[ADULT] = "1"
+            return got
         return run
 
     return [

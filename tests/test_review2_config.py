@@ -475,6 +475,7 @@ def test_card36_the_supervisor_backs_off_after_fast_exits_and_starts_over_after_
             return 1
 
     monkeypatch.setattr(supervise.subprocess, "Popen", Child)
+    monkeypatch.setattr(supervise, "_kill_on_close_job", lambda: None)
     log = tmp_path / "service.log"
     supervise.run("x.toml", str(log), delay=10.0, max_runs=8, sleep=slept.append, clock=clock)
     assert slept == [10, 30, 60, 300, 300, 10, 10]                      # the 700-second run resets the count
@@ -490,6 +491,7 @@ def test_card36_the_supervisor_rotates_its_log_by_size(tmp_path, monkeypatch):
             return 0
 
     monkeypatch.setattr(supervise.subprocess, "Popen", Child)
+    monkeypatch.setattr(supervise, "_kill_on_close_job", lambda: None)
     log = tmp_path / "service.log"
     log.write_bytes(b"old line\n" * 100)
     supervise.run("x.toml", str(log), delay=0, max_runs=1, max_log_bytes=500)

@@ -17,7 +17,7 @@ import time
 import tomllib
 from dataclasses import replace
 
-from .config import ConfigError, Config, ServerUser, check_config_paths, parse_config, resolve_relative_paths
+from .config import ConfigError, Config, ServerUser, User, check_config_paths, parse_config, resolve_relative_paths
 
 
 class EditError(Exception):
@@ -291,9 +291,28 @@ def add_user(path: str, name: str, password_hash: str, roots=(), adult: bool = F
              admin: bool = False, notes: bool = False) -> Config:
     with EDIT_LOCK:
         new = add_user_text(read_config_text(path), name, password_hash, tuple(roots), adult, upload, admin, notes)
-        return apply_edit(path, new, lambda c: name in c.users and c.users[name].roots == tuple(roots)
-                          and c.users[name].adult == adult and c.users[name].upload == upload
-                          and c.users[name].admin == admin and c.users[name].notes == notes and c.users[name].password_hash == password_hash)
+        return apply_edit(path, new, lambda c: c.users.get(name) == User(name, password_hash, tuple(roots), adult, upload, admin, notes=notes))
+
+
+def import_users(path: str, rows: list) -> tuple:
+    """Add users copied from a linked server (linkimport.plan's rows), never as an administrator (card 103B): (the new Config, or None when none
+    was added; [(name, why not)]). One save for all of them, so config.toml.bak is the file from before the import."""
+    with EDIT_LOCK:
+        text, cfg, failed = read_config_text(path), None, []
+        for r in rows:
+            user = User(r["name"], r["password_hash"], tuple(r["roots"]), r["adult"], r["upload"], notes=r["notes"])
+            try:
+                new = add_user_text(text, user.name, user.password_hash, user.roots, user.adult, user.upload, False, user.notes)
+                got = validate(new, path)
+                if got.users.get(user.name) != user:
+                    raise EditError("internal check failed: the edit did not produce the expected user")
+            except EditError as e:
+                failed.append((user.name, str(e)))
+            else:
+                text, cfg = new, got
+        if cfg is not None:
+            _save(path, text)
+        return cfg, failed
 
 
 def set_user(path: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None) -> Config:

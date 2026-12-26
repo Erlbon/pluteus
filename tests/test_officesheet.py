@@ -108,6 +108,14 @@ def test_a_huge_sheet_stops_at_the_limits_and_says_so(tmp_path, monkeypatch):
     assert xls.cut and len(xls.rows) == 3 and len(xls.rows[0]) == 2
 
 
+def test_empty_rows_count_too_and_all_tabs_share_one_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(osh, "MAX_WORK", 1000)
+    value = '<row r="1"><c r="A1"><v>1</v></c></row>'
+    first, second, third = osh.read_workbook(make_xlsx(tmp_path / "a.xlsx", [("A", value), ("B", value + "<row/>" * 5000), ("C", value)])).sheets
+    assert (first.rows, first.cut) == ([["1"]], False) and (second.rows, second.cut) == ([["1"]], True)
+    assert (third.rows, third.cut) == ([], True)
+
+
 def test_broken_hostile_and_foreign_files_are_errors_in_words(tmp_path):
     with zipfile.ZipFile(tmp_path / "x.xlsx", "w") as z:
         z.writestr("hello.txt", "hi")

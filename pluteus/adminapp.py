@@ -596,20 +596,12 @@ def create_admin_app(main_app) -> Starlette:
         """Import the ticked users (cards 101A-105A). The users are fetched again, so the hashes never pass through the browser."""
         def save(name: str, form: dict):
             rows, _ = offered_by(name)
-            chosen, imported, skipped, failed, new_cfg = set(form.get("user", [])), [], [], [], None
-            model = AdminModel(config_path)
-            for r in rows:
-                if r["name"] not in chosen:
-                    continue
-                if r["exists"]:
-                    skipped.append(r["name"])
-                    continue
-                try:
-                    new_cfg = model.import_user(r["name"], r["password_hash"], r["roots"], r["adult"], r["upload"], r["notes"])
-                except EditError as e:
-                    failed.append((r["name"], str(e)))
-                else:
-                    imported.append((r["name"], r["dropped"]))
+            ticked = set(form.get("user", []))
+            chosen = [r for r in rows if r["name"] in ticked]
+            skipped = [r["name"] for r in chosen if r["exists"]]
+            new_cfg, failed = AdminModel(config_path).import_users([r for r in chosen if not r["exists"]])
+            not_added = {*skipped, *(name for name, _ in failed)}
+            imported = [(r["name"], r["dropped"]) for r in chosen if r["name"] not in not_added]
             if new_cfg is not None:
                 auth.set_users(new_cfg.users)           # in force at once, as for a user added on this page
             log.info("admin %s: %d user(s) imported from linked server %r", user.name, len(imported), name[:40])

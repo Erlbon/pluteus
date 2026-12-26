@@ -3,7 +3,8 @@ name: Release
 # Push a tag like v0.5.0 (it must equal "v" + the version in pluteus/__init__.py, and pluteus/CHANGELOG.md needs a "## 0.5.0" section) to build
 # pluteus.exe and the installer Pluteus-Setup-<version>.exe on Windows and pluteus-linux-x86_64.tar.gz on Linux, test them, and publish them as a GitHub Release.
 # The two builds run side by side and only hand their files over; the release is made by a third job, and only when both
-# builds and both smoke tests passed. So there is never a public release with one of the two files missing.
+# builds, both smoke tests and the whole Tests workflow (tests.yml: Windows, Linux and the browser tests, on the same tag) passed. So there is
+# never a public release with one of the two files missing, or of a version whose tests fail.
 # Re-running on an existing tag (Actions > Release > Run workflow) uploads the files again instead of failing.
 #
 # Everything a build takes from outside is pinned: the Python packages by hash (requirements-build.lock, see
@@ -26,6 +27,11 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -146,9 +152,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Only this job may write to the repository, and it runs only when both builds above passed.
+  # Only this job may write to the repository, and it runs only when the tests and both builds above passed.
   publish:
-    needs: [windows, linux]
+    needs: [tests, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

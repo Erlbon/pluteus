@@ -39,7 +39,8 @@ async def read_place(request, timed: bool = False):
         data = json.loads(raw)
         locator, percent = data["locator"], float(data["percent"])
         when = float(data["updated"]) if timed else None
-    except (ValueError, KeyError, TypeError):
+        str(locator).encode("utf-8")                            # half a character (a lone surrogate) cannot be stored
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         return None, JSONResponse({"error": "expected {locator, percent%s}" % (", updated" if timed else "")}, 400)
     if not isinstance(locator, str) or not locator or len(locator) > 2048 or percent != percent or (timed and not 0 < when < 4e9):
         return None, JSONResponse({"error": "invalid locator, percent or time"}, 400)

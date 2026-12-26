@@ -12,7 +12,7 @@ import zipfile
 from typing import Optional
 from xml.etree import ElementTree as ET
 
-from .officedoc import MAX_XML, Document, DocumentError, _xml, block, join_markdown, md_table, render_segments
+from .officedoc import MAX_ELEMENTS, Document, DocumentError, _xml, block, join_markdown, md_table, render_segments
 
 # OpenDocument text ---------------------------------------------------------------------------------------------------------------
 OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
@@ -123,7 +123,8 @@ _RTF_SKIP = {b"fonttbl", b"colortbl", b"stylesheet", b"info", b"pict", b"object"
 _RTF_SYMBOLS = {b"emdash": "\u2014", b"endash": "\u2013", b"bullet": "\u2022", b"lquote": "\u2018", b"rquote": "\u2019",
                 b"ldblquote": "\u201c", b"rdblquote": "\u201d", b"emspace": " ", b"enspace": " ", b"qmspace": " "}
 MAX_RTF = 64 * 1024 * 1024
-_RTF_FONT = re.compile(rb"\\f(\d+)(?:\\[a-z]+-?\d* ?)*?\\fcharset(\d+)")
+# at most 20 control words between a font's number and its charset: without a limit, a file full of \f1 takes minutes to search
+_RTF_FONT = re.compile(rb"\\f(\d+)(?:\\[a-z]+-?\d* ?){0,20}?\\fcharset(\d+)")
 # \fcharset -> code page (Word writes Greek, Cyrillic and the rest as bytes in the font's own code page, not as \uN)
 _CHARSETS = {2: "latin-1", 77: "mac_roman", 128: "cp932", 129: "cp949", 134: "cp936", 136: "cp950", 161: "cp1253", 162: "cp1254",
              163: "cp1258", 177: "cp1255", 178: "cp1256", 186: "cp1257", 204: "cp1251", 222: "cp874", 238: "cp1250"}
@@ -261,10 +262,10 @@ R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 
 
-def _rels(z: zipfile.ZipFile, part: str) -> dict:
+def _rels(z: zipfile.ZipFile, part: str, left: list) -> dict:
     """Relationship id -> (type, target part) for ``part``."""
     folder, name = posixpath.split(part)
-    root = _xml(z, posixpath.join(folder, "_rels", name + ".rels"))
+    root = _xml(z, posixpath.join(folder, "_rels", name + ".rels"), left)
     out = {}
     if root is not None:
         for r in root.iter(PKG + "Relationship"):
@@ -323,16 +324,17 @@ def _slide_blocks(root: ET.Element, md: list, plain: list, bullets: bool = True)
 def pptx_document(path: str) -> Document:
     md: list = []
     plain: list = []
+    left = [MAX_ELEMENTS]                                  # for all slides together: a presentation may name one slide many times
     try:
         with zipfile.ZipFile(path) as z:
-            pres = _xml(z, "ppt/presentation.xml")
+            pres = _xml(z, "ppt/presentation.xml", left)
             if pres is None:
                 raise DocumentError("This zip file is not a presentation")
-            rels = _rels(z, "ppt/presentation.xml")
+            rels = _rels(z, "ppt/presentation.xml", left)
             ids = pres.find(P + "sldIdLst")
             slides = [rels[s.get(R + "id")][1] for s in (ids if ids is not None else []) if s.get(R + "id") in rels]
             for n, part in enumerate(slides, 1):
-                slide = _xml(z, part)
+                slide = _xml(z, part, left)
                 if slide is None:
                     continue
                 body_md: list = []
@@ -344,8 +346,8 @@ def pptx_document(path: str) -> Document:
                 plain.append(heading)
                 md.extend(body_md)
                 plain.extend(body_plain)
-                notes = next((p for kind, p in _rels(z, part).values() if kind == "notesSlide"), None)
-                note_root = _xml(z, notes) if notes else None
+                notes = next((p for kind, p in _rels(z, part, left).values() if kind == "notesSlide"), None)
+                note_root = _xml(z, notes, left) if notes else None
                 if note_root is not None:
                     note_md: list = []
                     note_plain: list = []
