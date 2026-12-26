@@ -154,6 +154,43 @@ def test_a_small_hostile_file_costs_neither_minutes_nor_memory(tmp_path, monkeyp
         od.read_document(str(tmp_path / "a.docx"))
 
 
+ODT = ('<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+       'xmlns:b="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><o:body><o:text>%s</o:text></o:body></o:document-content>')
+
+
+def make_odt(path, body):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("content.xml", ODT % body)
+    return str(path)
+
+
+def test_a_small_document_does_not_keep_the_reader_busy(tmp_path):
+    """Each of these took from a minute to for ever before the reader went over everything once."""
+    began = time.monotonic()
+    pieces = make_docx(tmp_path / "pieces.docx", "<w:p>" + "<w:r><w:t>\U0001f600a</w:t></w:r>" * 250_000 + "</w:p>")
+    assert len(od.read_document(pieces).plain) == 500_000
+    nested = make_docx(tmp_path / "nested.docx", "<w:tbl><w:tr><w:tc>" + "<w:p>" * 5000 + "<w:r><w:t>x</w:t></w:r>" * 50_000 + "</w:p>" * 5000 + "</w:tc></w:tr></w:tbl>")
+    assert od.read_document(nested).plain == "x" * 50_000
+    assert od._clean("\x13\x14" * 100_000 + "a" * 100_000) == "a" * 100_000
+    head = bytearray(open(WORD97, "rb").read())                    # the list of the file's own tables points at itself
+    at = (len(head) - 512) // 512
+    struct.pack_into("<II", head, 68, at, 0x7FFFFFFF)
+    head[(at + 1) * 512:] = b"\xff" * 508 + struct.pack("<I", at)
+    (tmp_path / "loop.doc").write_bytes(head)
+    assert "Haabet" in od.read_document(str(tmp_path / "loop.doc")).plain
+    with pytest.raises(od.DocumentError, match="too big"):
+        od.read_document(make_odt(tmp_path / "spaces.odt", '<t:p>a<t:s t:c="700000000"/>b</t:p>'))
+    assert time.monotonic() - began < 20
+
+
+def test_a_table_or_a_text_box_inside_a_cell_is_shown_once(tmp_path):
+    inner = "<b:table><b:table-row><b:table-cell><t:p>inner</t:p></b:table-cell></b:table-row></b:table>"
+    doc = od.read_document(make_odt(tmp_path / "a.odt", f"<b:table><b:table-row><b:table-cell><t:p>outer</t:p>{inner}</b:table-cell></b:table-row></b:table>"))
+    assert doc.plain == "outer inner"
+    box = "<w:p><w:r><w:t>cell</w:t></w:r><w:r><w:txbxContent>" + para(" box") + "</w:txbxContent></w:r></w:p>"
+    assert od.read_document(make_docx(tmp_path / "a.docx", f"<w:tbl><w:tr><w:tc>{box}</w:tc></w:tr></w:tbl>")).plain == "cell box"
+
+
 def test_a_presentation_gives_each_slide_with_title_bullets_tables_and_notes():
     doc = od.read_document(os.path.join(DATA, "deck.pptx"))
     assert doc.kind == "PowerPoint presentation"
