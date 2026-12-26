@@ -32,6 +32,8 @@ MAX_COLS = 256
 MAX_CELLS = 1_000_000
 MAX_WORK = 6_000_000                               # XML elements or records read of one workbook, whether or not they hold a value
 MAX_SLOTS = 20_000_000                             # places in the tables handed out, empty ones included
+MAX_SHEETS = 5000                                  # each is a tab on the page
+MAX_FORMAT = 1000                                  # characters of a number format looked at (Excel allows 255)
 
 
 @dataclass
@@ -68,12 +70,12 @@ def read_workbook(path: str) -> Workbook:
 # values as text --------------------------------------------------------------------------------------------------------------------
 DATE_FORMAT_IDS = set(range(14, 23)) | set(range(27, 37)) | {45, 46, 47} | set(range(50, 59))
 PERCENT_FORMAT_IDS = {9, 10}
-_QUOTED = re.compile(r'"[^"]*"|\\.|_.|\*.|\[[^\]]*\]')
+_QUOTED = re.compile(r'"[^"]*"|\\.|_.|\*.|\[[^\[\]]*\]')
 
 
 def format_kind(code: str) -> str:
     """``date``, ``percent`` or an empty string for an Excel number format code."""
-    bare = _QUOTED.sub("", code.split(";")[0]).lower()
+    bare = _QUOTED.sub("", code[:MAX_FORMAT].split(";")[0]).lower()
     if bare == "general":
         return ""
     if re.search(r"[dmyhs]", bare):
@@ -122,8 +124,8 @@ def value_text(value: float, kind: str, date1904: bool) -> str:
 
 
 def _budget() -> list:
-    """[cells, elements or records, places in the tables] a workbook may still use."""
-    return [MAX_CELLS, MAX_WORK, MAX_SLOTS]
+    """[cells, elements or records, places in the tables, sheets] a workbook may still use."""
+    return [MAX_CELLS, MAX_WORK, MAX_SLOTS, MAX_SHEETS]
 
 
 class _Grid:
@@ -133,6 +135,9 @@ class _Grid:
         self.cells: dict = {}
         self.cut = False
         self.budget = budget                       # what is left for the whole workbook, shared by its sheets: see _budget
+        budget[3] -= 1
+        if budget[3] < 0:
+            raise DocumentError("The workbook has too many sheets to show")
 
     def work(self) -> bool:
         """Count one element or record read; False when the workbook has had its share (the sheet is then cut)."""
@@ -147,6 +152,7 @@ class _Grid:
         if row >= MAX_ROWS or col >= MAX_COLS or self.budget[0] <= 0:
             self.cut = True
             return
+        self.budget[1] -= len(text) // 1000        # a long text costs again in each cell that names it
         if (row, col) not in self.cells:
             self.budget[0] -= 1
         self.cells[(row, col)] = text
@@ -170,7 +176,7 @@ class _Grid:
 S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PKG_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-_REF = re.compile(r"([A-Z]+)(\d+)")
+_REF = re.compile(r"([A-Z]{1,3})(\d+)")
 
 
 def _column(letters: str) -> int:
@@ -248,13 +254,13 @@ def _xlsx_style_kinds(styles: Optional[ET.Element]) -> list:
     if fmts is not None:
         for f in fmts.findall(S + "numFmt"):
             if f.get("numFmtId", "").isdigit():
-                custom[int(f.get("numFmtId"))] = f.get("formatCode", "")
+                custom[int(f.get("numFmtId"))] = format_kind(f.get("formatCode", ""))
     kinds = []
     xfs = styles.find(S + "cellXfs")
     for xf in (xfs.findall(S + "xf") if xfs is not None else []):
         fid = int(xf.get("numFmtId", "0")) if xf.get("numFmtId", "0").isdigit() else 0
         if fid in custom:
-            kinds.append(format_kind(custom[fid]))
+            kinds.append(custom[fid])
         else:
             kinds.append("date" if fid in DATE_FORMAT_IDS else "percent" if fid in PERCENT_FORMAT_IDS else "")
     return kinds
@@ -452,7 +458,7 @@ def _biff8(data: bytes) -> list:
         elif rid == 0x0022:
             date1904 = struct.unpack_from("<H", body, 0)[0] == 1
         elif rid == 0x041E:
-            formats[struct.unpack_from("<H", body, 0)[0]] = _unicode(body, 2)
+            formats[struct.unpack_from("<H", body, 0)[0]] = format_kind(_unicode(body, 2))
         elif rid == 0x00E0:
             xf_formats.append(struct.unpack_from("<H", body, 2)[0])
         elif rid == 0x00FC:
@@ -471,17 +477,20 @@ def _biff8(data: bytes) -> list:
     kinds = []
     for fid in xf_formats:
         if fid in formats:
-            kinds.append(format_kind(formats[fid]))
+            kinds.append(formats[fid])
         else:
             kinds.append("date" if fid in DATE_FORMAT_IDS else "percent" if fid in PERCENT_FORMAT_IDS else "")
     budget = _budget()
     sheets = []
+    read = 0
     for pos, name, hidden, kind in bound:
         if kind != 0:
             continue                                       # a chart, a macro sheet or a module: no cells
         sheet = Sheet(name, hidden=hidden)
         grid = _Grid(budget)
-        _biff8_cells(data, pos, sst, kinds, date1904, grid)
+        read += _biff8_cells(data, pos, sst, kinds, date1904, grid)
+        if read > 10 * len(data):                          # each sheet has its own records; a crafted file names one for thousands of tabs
+            raise DocumentError("The workbook is damaged: its sheets overlap")
         sheet.rows, sheet.cut = grid.rows(), grid.cut
         sheets.append(sheet)
     return sheets
@@ -494,22 +503,24 @@ def _globals(data: bytes):
             return
 
 
-def _biff8_cells(data: bytes, start: int, sst: list, kinds: list, date1904: bool, grid: _Grid) -> None:
+def _biff8_cells(data: bytes, start: int, sst: list, kinds: list, date1904: bool, grid: _Grid) -> int:
+    """Puts the sheet's cells in ``grid``; returns how many bytes of ``data`` it went over."""
     def kind(xf: int) -> str:
         return kinds[xf] if xf < len(kinds) else ""
 
     pending = None                                         # a formula whose string result follows in a STRING record
     first = True
-    for rid, b, _pos in _records(data, start):
+    pos = start
+    for rid, b, pos in _records(data, start):
         if not grid.work():
-            return
+            break
         if first:
             first = False
             if rid != 0x0809:
-                return                                     # the sheet's offset does not point at a BOF: nothing to read
+                break                                      # the sheet's offset does not point at a BOF: nothing to read
             continue
         if rid == 0x000A:
-            return
+            break
         if rid == 0x00FD and len(b) >= 10:                 # LABELSST
             row, col, _xf, i = struct.unpack_from("<HHHI", b, 0)
             grid.put(row, col, sst[i] if i < len(sst) else "")
@@ -545,6 +556,7 @@ def _biff8_cells(data: bytes, start: int, sst: list, kinds: list, date1904: bool
         elif rid in (0x0204, 0x00D6) and len(b) >= 9:      # LABEL, RSTRING (older writers)
             row, col = struct.unpack_from("<HH", b, 0)
             grid.put(row, col, _unicode(b, 6))
+    return pos - start
 
 
 # .ods (OpenDocument) ---------------------------------------------------------------------------------------------------------------

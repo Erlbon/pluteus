@@ -17,6 +17,7 @@ import re
 import struct
 import zipfile
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Optional
 from xml.etree import ElementTree as ET
 
@@ -26,7 +27,7 @@ DOC_EXTENSIONS = (".doc", ".dot")
 DOCX_EXTENSIONS = (".docx", ".docm", ".dotx", ".dotm")
 MAX_STREAM = 256 * 1024 * 1024        # a stream bigger than this is not read into memory
 MAX_XML = 64 * 1024 * 1024            # word/document.xml unpacked: a zip bomb stops here
-MAX_ELEMENTS = 2_000_000              # XML elements read of one file: a few KB of zip can hold millions, and each costs memory
+MAX_ELEMENTS = 2_000_000              # XML elements (or pieces of an RTF text) read of one file: a few KB of zip can hold millions, and each costs memory
 MAX_EMPTY_CELLS = 10_000              # a table may be padded with this many cells, or ten times the cells it has
 
 ENDOFCHAIN = 0xFFFFFFFE
@@ -107,12 +108,13 @@ class Compound:
             self.wide_sizes = struct.unpack_from("<H", header, 26)[0] >= 4
             fat_sectors = [s for s in struct.unpack_from("<109I", header, 76) if s < ENDOFCHAIN]
             per = self.sector // 4 - 1
+            enough = self._size // self.sector // (per + 1) + 1          # this many cover every sector of the file; a crafted list has no end
             s, seen = first_difat, 0
-            while s < ENDOFCHAIN and seen <= n_difat:
+            while s < ENDOFCHAIN and seen <= min(n_difat, enough):
                 ids = struct.unpack("<%dI" % (per + 1), self._sector(s))
                 fat_sectors.extend(x for x in ids[:per] if x < ENDOFCHAIN)
                 s, seen = ids[per], seen + 1
-            fat_sectors = fat_sectors[:n_fat] if n_fat else fat_sectors
+            fat_sectors = fat_sectors[:min(n_fat or enough, enough)]
             self.fat = []
             for s in fat_sectors:
                 self.fat.extend(struct.unpack("<%dI" % (self.sector // 4), self._sector(s)))
@@ -287,19 +289,22 @@ def _clean(raw: str) -> str:
     raw = raw.replace("\x07\x07", "\n")
     out = []
     fields: list = []                                       # one entry per open field: True once its result has begun
+    codes = 0                                               # how many of them are still False
     for ch in raw:
         if ch == "\x13":
             fields.append(False)
+            codes += 1
             continue
         if ch == "\x14":
-            if fields:
+            if fields and not fields[-1]:
                 fields[-1] = True
+                codes -= 1
             continue
         if ch == "\x15":
-            if fields:
-                fields.pop()
+            if fields and not fields.pop():
+                codes -= 1
             continue
-        if fields and not all(fields):
+        if codes:
             continue
         if ch in "\r\x0b\x0c":
             out.append("\n")
@@ -324,13 +329,12 @@ _LINE_START = re.compile(r"^(\s*)([-+=>]|\d+[.)])")
 
 
 PROLOG = 64 * 1024
-_INTERNAL_SUBSET = re.compile(rb"<!DOCTYPE[^>\[]*\[")
 
 
 def unsafe_xml(head: bytes) -> bool:
     """XML that defines entities (an internal DOCTYPE subset): the way to a 'billion laughs' bomb. A plain DOCTYPE line, as an
     epub's table of contents has, defines nothing and is fine; expat never fetches an external DTD."""
-    return b"<!ENTITY" in head or bool(_INTERNAL_SUBSET.search(head))
+    return b"<!ENTITY" in head or any(b"<!DOCTYPE" in part.rpartition(b">")[2] for part in head.split(b"[")[:-1])
 
 
 def _xml(z: zipfile.ZipFile, name: str, left: Optional[list] = None) -> Optional[ET.Element]:
@@ -462,11 +466,11 @@ def _paragraph(p: ET.Element) -> tuple:
 def merge_segments(segments: list) -> list:
     """Neighbouring (text, bold, italic) pieces with the same emphasis joined, so ``**a****b**`` becomes ``**ab**``."""
     merged: list = []
-    for text, bold, italic in segments:
-        if merged and merged[-1][1:] == (bold, italic) and "\n" not in text and "\n" not in merged[-1][0]:
-            merged[-1] = (merged[-1][0] + text, bold, italic)
+    for (bold, italic, has_break), group in groupby(segments, lambda s: (s[1], s[2], "\n" in s[0])):
+        if has_break:
+            merged.extend(group)
         else:
-            merged.append((text, bold, italic))
+            merged.append(("".join(text for text, _, _ in group), bold, italic))
     return merged
 
 
@@ -488,12 +492,24 @@ def render_segments(segments: list) -> tuple:
     return "".join(md).strip(), "".join(plain).strip()
 
 
+def outermost(parent: ET.Element, *tags: str):
+    """The elements inside ``parent`` with one of these tags, in order, without those inside another such element: the outer one is
+    read with everything in it, so going over the inner ones too would show them twice and take as many rounds as they are deep."""
+    todo = list(reversed(parent))
+    while todo:
+        el = todo.pop()
+        if el.tag in tags:
+            yield el
+        else:
+            todo.extend(reversed(el))
+
+
 def _table(tbl: ET.Element) -> tuple:
     rows_md, rows_plain = [], []
     for tr in tbl.findall(W + "tr"):
         cells_md, cells_plain = [], []
         for tc in tr.findall(W + "tc"):
-            parts = [_paragraph(p) for p in tc.iter(W + "p")]
+            parts = [_paragraph(p) for p in outermost(tc, W + "p")]
             cells_md.append(" ".join(m for m, _ in parts if m).replace("\\\n", " ").replace("\n", " "))
             cells_plain.append(" ".join(t for _, t in parts if t).replace("\n", " "))
         rows_md.append(cells_md)
