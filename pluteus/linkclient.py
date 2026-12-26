@@ -9,21 +9,27 @@ in one process replace just those two functions.
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import ipaddress
 import json
 import re
 import socket
 import ssl
+import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit
 
 PREFIX = "pluteus-link:"
-TIMEOUT = 10.0
+TIMEOUT = 10.0                      # seconds without a single byte
+DEADLINE = 30.0                     # seconds for a whole small answer, or for a file to start
+MIN_SPEED = 1024                    # bytes a second: a file that comes slower than this for DEADLINE seconds of waiting is given up
 MAX_ANSWER = 4 * 1024 * 1024        # a folder page of 200 books with their details is well over 64 KB
 CHUNK = 64 * 1024
 _CODE = re.compile(r"[A-Za-z0-9_-]{8,100}")
+_KEY = re.compile(r"plk_[A-Za-z0-9_-]{8,100}")          # it goes into a header: nothing else, and above all no line break
 
 
 class LinkError(Exception):
@@ -78,6 +84,29 @@ def _connect(address: str) -> tuple:
     return http.client.HTTPConnection(host, port, timeout=TIMEOUT), host, base
 
 
+@contextlib.contextmanager
+def _in_time(connection: http.client.HTTPConnection) -> Iterator[None]:
+    """Connects, and hangs up when what is done inside takes longer than DEADLINE. The socket's own timeout starts again at every byte, so a
+    server that sends one now and then would never reach it."""
+    connection.connect()
+    sock, late = connection.sock, threading.Event()
+
+    def hang_up() -> None:
+        late.set()
+        with contextlib.suppress(OSError):                      # already closed
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)      # not SSLSocket.shutdown: that takes the TLS layer away under the reading thread
+
+    timer = threading.Timer(DEADLINE, hang_up)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+    if late.is_set():
+        raise TimeoutError
+
+
 def _unreachable(error: Exception, host: str) -> LinkError:
     if isinstance(error, ssl.SSLCertVerificationError):
         return LinkError("The certificate of %s is not valid for that name, so it is not trusted." % host)
@@ -101,9 +130,10 @@ def send(address: str, method: str, path: str, key: str = "", body: dict | None 
     if data is not None:
         headers["Content-Type"] = "application/json"
     try:
-        connection.request(method, base + path, body=data, headers=headers)
-        response = connection.getresponse()
-        answer = response.read(MAX_ANSWER + 1)
+        with _in_time(connection):
+            connection.request(method, base + path, body=data, headers=headers)
+            response = connection.getresponse()
+            answer = response.read(MAX_ANSWER + 1)
     except (OSError, http.client.HTTPException) as e:
         raise _unreachable(e, host)
     finally:
@@ -128,18 +158,23 @@ def stream(address: str, path: str, key: str, headers: dict | None = None, reade
     connection, host, base = _connect(address)
     sent = {"Authorization": "Bearer " + key, "User-Agent": "pluteus-link/1", "Accept-Encoding": "identity", **(headers or {}), **_reader_header(reader)}
     try:
-        connection.request("GET", base + path, headers=sent)
-        response = connection.getresponse()
+        with _in_time(connection):
+            connection.request("GET", base + path, headers=sent)
+            response = connection.getresponse()
     except (OSError, http.client.HTTPException) as e:
         connection.close()
         raise _unreachable(e, host)
 
     def pieces():
+        waited, size = 0.0, 0                                   # only the time spent on the other server: a slow browser is no reason to stop
         try:
-            piece = response.read(CHUNK)
-            while piece:
+            while True:
+                start = time.monotonic()
+                piece = response.read1(CHUNK)                   # what has come so far: read() would wait for a full piece, however slowly it comes
+                waited, size = waited + time.monotonic() - start, size + len(piece)
+                if not piece or (waited > DEADLINE and size < waited * MIN_SPEED):
+                    return
                 yield piece
-                piece = response.read(CHUNK)
         except (OSError, http.client.HTTPException):
             return                                              # the other end dropped: the file ends short, which the client sees
         finally:
@@ -158,8 +193,8 @@ def accept(address: str, code: str) -> str:
         raise LinkError("That server has had too many wrong invites from this address. Wait a few minutes and try again.")
     try:
         key = json.loads(answer)["key"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         key = None
-    if status != 200 or not isinstance(key, str) or not key.startswith("plk_"):
+    if status != 200 or not isinstance(key, str) or not _KEY.fullmatch(key):
         raise LinkError("That server did not answer like a Pluteus link server (HTTP %d)." % status)
     return key

@@ -2,16 +2,19 @@
 import http.server
 import json
 import re
+import socket
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, unquote, urlencode
 
 import pytest
 from cbz_factory import make_cbz, png
-from conftest import basic
+from conftest import basic, wait_until
 from epub_factory import make_epub
 from starlette.testclient import TestClient
+from test_review2_files import _link
 
 from pluteus import linkclient, linkedroutes, linkimport
 from pluteus import state as state_module
@@ -122,6 +125,19 @@ def test_adult_folders_are_left_out_unless_the_server_user_has_the_right_and_the
     inside = site.get("/link/v1/browse/books/Adult%20Shelf", headers=keys["lover"]).json()
     assert inside["adult"] is True and all(e["adult"] for e in inside["entries"])                     # what is inside one is marked as well
     assert site.get("/link/v1/dl/books/Adult%20Shelf/secret.epub", headers=keys["lover"]).content == b"ADULT" * 10
+
+
+def test_a_link_to_a_folder_inside_an_adult_one_is_adult_too(setup, tmp_path):
+    site, _, keys, _ = setup
+    deep = tmp_path / "books" / "Adult Shelf" / "Inner"
+    deep.mkdir()
+    (deep / "deep.epub").write_bytes(b"ADULT")
+    _link(deep, tmp_path / "books" / "Kids" / "New")
+    listed = site.get("/link/v1/browse/books/Kids", headers=keys["lover"]).json()
+    assert listed["adult"] is False and [(e["name"], e["adult"]) for e in listed["entries"]] == [("New", True)]
+    assert site.get("/link/v1/browse/books/Kids/New", headers=keys["lover"]).json()["adult"] is True
+    assert site.get("/link/v1/dl/books/Kids/New/deep.epub", headers=keys["lover"]).headers["x-pluteus-adult"] == "1"
+    assert "x-pluteus-adult" not in site.get("/link/v1/dl/books/plain.txt", headers=keys["lover"]).headers
 
 
 def test_video_is_left_out_unless_switched_on_for_that_server_user(setup):
@@ -324,7 +340,7 @@ def test_removing_a_server_user_takes_its_entry_key_and_pending_invite_away_for_
     assert accept(site, waiting).status_code == 403 and site.get("/link/v1", headers=bearer(key)).status_code == 401   # nothing came back with it
 
 
-@pytest.mark.parametrize("name, said", [("alice", "same name"), ("home", "already exists"), ("two words", "letters, digits"), ("", "needs a name")])
+@pytest.mark.parametrize("name, said", [("alice", "same name"), ("Alice", "same name"), ("home", "already exists"), ("two words", "letters, digits"), ("", "needs a name")])
 def test_a_server_user_that_clashes_with_a_user_or_another_or_has_an_odd_name_is_refused_and_nothing_is_written(tmp_path, name, said):
     sharing, site, admin = server(tmp_path, "sharing", '[[server_users]]\nname = "home"\n')
     path = tmp_path / "sharing" / "config.toml"
@@ -400,6 +416,40 @@ def test_the_real_client_sends_the_key_and_the_body_follows_no_redirect_and_says
 _HASH = hash_password("pw", n=2 ** 4)
 USERS = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = ["*"]\n%s\n' % (name, _HASH, extra)
                 for name, extra in (("reader", ""), ("grownup", "adult = true\n"), ("stranger", "")))
+
+
+def test_a_server_that_sends_a_byte_now_and_then_is_given_up(monkeypatch):
+    monkeypatch.setattr(linkclient, "DEADLINE", 0.5)
+    start = {"/headers": b"HTTP/1.1 200 OK\r\nX: ", "/body": b"HTTP/1.1 200 OK\r\nContent-Length: 90000\r\n\r\n"}
+    listening = socket.create_server(("127.0.0.1", 0))
+
+    def drip(connection):
+        with connection:
+            try:
+                connection.sendall(start[connection.recv(65536).split()[1].decode()])
+                while True:
+                    connection.sendall(b"x")
+                    time.sleep(0.05)
+            except OSError:
+                pass                                                                                    # the client hung up
+
+    def serve():
+        while True:
+            try:
+                threading.Thread(target=drip, args=(listening.accept()[0],), daemon=True).start()
+            except OSError:
+                return
+    threading.Thread(target=serve, daemon=True).start()
+    base, began = "http://127.0.0.1:%d" % listening.getsockname()[1], time.monotonic()
+    try:
+        for call in (lambda: linkclient.send(base, "GET", "/headers"), lambda: linkclient.send(base, "GET", "/body"),
+                     lambda: linkclient.stream(base, "/headers", "plk_k")):
+            with pytest.raises(linkclient.LinkError, match="cannot be reached"):
+                call()
+        assert 0 < len(b"".join(linkclient.stream(base, "/body", "plk_k").body)) < 90000
+    finally:
+        listening.close()
+    assert time.monotonic() - began < 10
 
 
 def linked_pair(tmp_path, monkeypatch, options="", sharing_users="", trusted=False, receiving_options=""):
@@ -492,6 +542,67 @@ def test_a_server_that_does_not_answer_is_said_so_in_words_and_the_home_card_rem
     link_to(monkeypatch, sharing_site)
     assert site.get("/linked/Home", headers=READER).status_code == 200
     assert "not reachable" not in site.get("/", headers=READER).text
+
+
+def test_a_linked_server_that_hangs_holds_only_a_few_threads_and_the_own_pages_go_on(tmp_path, monkeypatch):
+    receiving, _, admin, _, _ = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader")
+    answered, lock, inside, most = threading.Event(), threading.Lock(), [0], [0]
+
+    def hang(*args, **kwargs):
+        with lock:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        answered.wait(30)
+        with lock:
+            inside[0] -= 1
+        raise linkclient.LinkError("testserver cannot be reached (TimeoutError).")
+    monkeypatch.setattr(linkclient, "send", hang)
+    with TestClient(receiving) as site, ThreadPoolExecutor(60) as many:                                 # one event loop for all of them, as in a real server
+        try:
+            slow = [many.submit(site.get, "/linked/Home/dl/books/a.txt", headers=READER) for _ in range(50)]
+            assert wait_until(lambda: inside[0] == linkedroutes.AT_ONCE)
+            assert many.submit(site.get, "/browse/books", headers=READER).result(timeout=10).status_code == 200
+        finally:
+            answered.set()
+        assert {f.result().status_code for f in slow} == {503} and most[0] == linkedroutes.AT_ONCE
+
+
+def test_an_odd_answer_is_said_so_in_words_and_never_an_error_of_this_server(tmp_path, monkeypatch):
+    _, site, admin, _, _ = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader")
+    odd = [b"[" * 200000, b'{"entries": [], "page": Infinity, "pages": 1, "total": 0}']
+    for body in odd:
+        monkeypatch.setattr(linkclient, "send", lambda *a, _body=body, **k: (200, _body))
+        got = site.get("/linked/Home/browse/books", headers=READER)
+        assert got.status_code == 502 and "did not answer like a Pluteus link server" in got.text
+    half = b'{"entries": [{"name": "\\ud800"}, {"name": "ok.txt", "display": "x\\ud800"}], "page": 1, "pages": 1, "total": 2}'
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (200, half))
+    got = site.get("/linked/Home/browse/books", headers=READER)
+    assert got.status_code == 200 and "ok.txt" in got.text                                              # half a character in a name: that one is left out
+    monkeypatch.setattr(linkclient, "send", lambda *a, **k: (200, b'{"key": "plk_abcdefgh\\r\\nX: y"}'))
+    with pytest.raises(linkclient.LinkError, match="did not answer like"):                              # a key goes into a header: no line break
+        linkclient.accept("http://testserver:8080", "pli_x")
+
+
+def test_odd_input_from_another_server_is_refused_in_words(setup):
+    site, _, keys, _ = setup
+    for body in (b'{"code": "\\ud800"}', b"[" * 1000):
+        assert site.post("/link/v1/accept", content=body).status_code == 403
+
+
+def test_a_file_a_link_leads_to_in_an_adult_folder_is_not_passed_on_without_the_right(tmp_path, monkeypatch):
+    _, site, admin, _, _ = linked_pair(tmp_path, monkeypatch)
+    tick(admin, "Home", "reader", "grownup")
+    real = linkclient.stream
+
+    def marked(*args, **kwargs):                                                                        # a file link needs a special right on Windows
+        got = real(*args, **kwargs)
+        got.headers["x-pluteus-adult"] = "1"
+        return got
+    monkeypatch.setattr(linkclient, "stream", marked)
+    assert site.get("/linked/Home/dl/books/a.txt", headers=READER).status_code == 404
+    assert site.get("/linked/Home/dl/books/a.txt", headers=GROWNUP).status_code == 200
 
 
 def test_a_download_streams_through_with_range_and_takes_only_safe_headers_from_the_other_server(tmp_path, monkeypatch):
@@ -863,11 +974,11 @@ def test_the_link_key_writes_only_the_named_readers_place_in_a_book_that_reader_
                       ("alice", "books/Staff/f.txt"), ("cara", "books/Staff/f.txt"), ("bob", "books/Kids/missing.txt"), ("bob", "books/Kids")):
         assert put(who, path).status_code == 404, (who, path)                                              # not a book that reader may open here
     assert rows() == 1 and put("bob", "books/Club/f.txt").status_code == 200 and put("cara", "books/Adult%20Shelf/f.txt").status_code == 200 and rows() == 3
-    for bad in ({"locator": ""}, {"locator": "x" * 2049}, {"percent": "no"}, {"updated": "no"}, {"updated": 0}):
+    for bad in ({"locator": ""}, {"locator": "x" * 2049}, {"percent": 10 ** 400}, {"percent": "no"}, {"updated": "no"}, {"updated": 0}):
         assert put("bob", "books/Kids/f.txt", **bad).status_code == 400, bad
-    nan = site.put("/link/v1/progress/books/Kids/f.txt", content=b'{"locator": "x", "percent": NaN, "updated": 1}',
-                   headers={**as_reader(key, "bob"), **ORIGIN, "Content-Type": "application/json"})
-    assert nan.status_code == 400
+    for raw in (b'{"locator": "x", "percent": NaN, "updated": 1}', b'{"locator": "\\ud800", "percent": 0.5, "updated": 1}', b"[" * 8000):
+        assert site.put("/link/v1/progress/books/Kids/f.txt", content=raw,
+                        headers={**as_reader(key, "bob"), **ORIGIN, "Content-Type": "application/json"}).status_code == 400, raw[:60]
     assert site.put("/link/v1/progress/books/Kids/f.txt", content=b"x", headers={**as_reader(key, "bob"), **ORIGIN}).status_code == 415
     for method in ("POST", "DELETE"):
         assert site.request(method, "/link/v1/progress/books/Kids/f.txt", headers={**as_reader(key, "bob"), **ORIGIN}).status_code == 405
@@ -906,6 +1017,33 @@ def test_a_place_saved_while_the_other_server_was_out_goes_over_by_itself_when_i
     assert save_place(site, READER, "a.epub", "cfi:4", 0.4).status_code == 200 and len(here.linked_waiting(10)) == 1
     tick(admin, "Home", "grownup")
     assert here.linked_waiting(10) == []                                                                     # a reader who no longer sees the server sends nothing
+
+
+@pytest.mark.parametrize("trouble", ["a 503", "an odd error"])
+def test_a_book_the_other_server_has_trouble_with_does_not_hold_up_the_places_in_the_others(tmp_path, monkeypatch, trouble):
+    receiving, site, admin, home, _ = own_pair(tmp_path, monkeypatch)
+    here, there, working = receiving.state.state, home.app.state.state, linkclient.send
+    for book in ("a.epub", "c.cbz?pages=2"):
+        assert site.get("/linked/Home/read/books/" + book, headers=READER).status_code == 200
+
+    def out(*args, **kwargs):
+        raise linkclient.LinkError("testserver cannot be reached (ConnectionRefusedError).")
+
+    def half(address, method, path, *args, **kwargs):
+        if "a.epub" not in path:
+            return working(address, method, path, *args, **kwargs)
+        if trouble == "a 503":
+            return 503, b""
+        raise RuntimeError("nobody foresaw this")
+    monkeypatch.setattr(linkedroutes, "RETRY_AFTER", 0.2)
+    monkeypatch.setattr(linkclient, "send", out)
+    save_place(site, READER, "a.epub", "cfi:1", 0.1)                                                        # the oldest one goes first
+    save_place(site, READER, "c.cbz", "page:1", 0.5)
+    monkeypatch.setattr(linkclient, "send", half)
+    assert wait_until(lambda: [r["path"] for r in here.linked_waiting(10)] == ["a.epub"])
+    assert there.get_progress("reader", "books", "c.cbz")["locator"] == "page:1"
+    monkeypatch.setattr(linkclient, "send", working)
+    assert wait_until(lambda: not here.linked_waiting(10))
 
 
 def test_a_place_saved_before_the_link_was_trusted_goes_over_when_its_book_is_opened_and_only_if_it_is_newer_and_a_refusal_is_not_tried_again(tmp_path, monkeypatch):
@@ -976,7 +1114,9 @@ def test_the_users_of_a_trusted_link_are_copied_only_while_the_owner_has_opened_
     shown = ask()
     assert shown.status_code == 200 and all(n in shown.text for n in ("carol", "dave", "erin")) and "scrypt$" not in shown.text
     assert "already a user here" in shown.text and "comics" in shown.text and "visitor" not in shown.text    # alice stays, the folder with no match is shown before saving
+    before = here.read_bytes()
     done = save("carol", "frank", "dave", "alice", "mallory")
+    assert (tmp_path / "receiving" / "config.toml.bak").read_bytes() == before                                  # one step back is before the import, not before its last user
     assert done.status_code == 200 and "carol (left out: comics)" in done.text and "Already users here, left as they were: alice" in done.text
     assert "Not imported: frank (" in done.text                                                                # one that cannot be added does not stop the others
     users = load_config(str(here)).users

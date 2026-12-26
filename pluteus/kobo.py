@@ -183,7 +183,7 @@ def metadata(book: str, name: str, size: int, mtime: float, info: dict, url: str
 
 
 class KoboSync:
-    """The /kobo/<key>/... routes. `library` gives the books (see app.py: books, file, cover, meta)."""
+    """The /kobo/<key>/... routes. `library` gives the books (see app.py: books, file, gone, cover, meta)."""
 
     def __init__(self, cfg, auth, state, throttle, library):
         self.cfg, self.auth, self.state, self.throttle, self.library = cfg, auth, state, throttle, library
@@ -223,6 +223,16 @@ class KoboSync:
                 break
         self.state.kobo_remember(user.name, [(b, r, "/".join(p)) for b, r, p, _, _ in out])
         return out
+
+    def is_off(self, user, book: str, shelf: list) -> bool:
+        """Whether a book on the Kobo that wanted() did not give has really left the list. One still on it stays while its library is away."""
+        where = self.state.kobo_where(user.name, book)
+        if where is None:
+            return True
+        root, path = where
+        folder = path.rpartition("/")[0]
+        listed = any(r["root"] == root and r["path"] == (folder if r["is_dir"] else path) for r in shelf)
+        return not listed or self.library.gone(user, root, tuple(path.split("/")))
 
     def find(self, user, book: str):
         """(root, parts, FileInfo) of a book id this user has had, or None (unknown, moved, gone, or no longer allowed)."""
@@ -327,8 +337,9 @@ class KoboSync:
         self.state.kobo_mark_sent(user.name, sent, now)
         if not more:
             keep = {b for b, *_ in wanted}
+            shelf = self.state.shelf_list(user.name, SHELF)
             for book, removed in had.items():
-                if book not in keep and removed is None:   # taken off the list: taken off the Kobo
+                if book not in keep and removed is None and self.is_off(user, book, shelf):      # taken off the list: taken off the Kobo
                     items.append({"ChangedEntitlement": {"BookEntitlement": entitlement(book, now, now, removed=True)}})
                     self.state.kobo_unsend(user.name, book)
             for book, st in self.state.kobo_states_since(user.name, since):

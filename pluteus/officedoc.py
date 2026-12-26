@@ -26,6 +26,8 @@ DOC_EXTENSIONS = (".doc", ".dot")
 DOCX_EXTENSIONS = (".docx", ".docm", ".dotx", ".dotm")
 MAX_STREAM = 256 * 1024 * 1024        # a stream bigger than this is not read into memory
 MAX_XML = 64 * 1024 * 1024            # word/document.xml unpacked: a zip bomb stops here
+MAX_ELEMENTS = 2_000_000              # XML elements read of one file: a few KB of zip can hold millions, and each costs memory
+MAX_EMPTY_CELLS = 10_000              # a table may be padded with this many cells, or ten times the cells it has
 
 ENDOFCHAIN = 0xFFFFFFFE
 FREESECT = 0xFFFFFFFF
@@ -238,7 +240,7 @@ def _word97_text(wd: bytes, table: bytes) -> str:
     lw = 34 + csw * 2
     cslw, = struct.unpack_from("<H", wd, lw)
     rg_lw = lw + 2
-    ccp_text, = struct.unpack_from("<I", wd, rg_lw + 12)
+    ccp_text = min(struct.unpack_from("<I", wd, rg_lw + 12)[0], len(wd))      # a character takes at least a byte
     blob = rg_lw + cslw * 4 + 2
     fc_clx, lcb_clx = struct.unpack_from("<II", wd, blob + 33 * 8)
     clx = table[fc_clx:fc_clx + lcb_clx]
@@ -257,6 +259,8 @@ def _word97_text(wd: bytes, table: bytes) -> str:
         raise DocumentError("The Word document's text table is missing")
     n = (len(plc) - 4) // 12
     cps = struct.unpack_from("<%dI" % (n + 1), plc, 0)
+    if any(a > b for a, b in zip(cps, cps[1:])):
+        raise DocumentError("The Word document's text table is damaged")      # pieces that go back would be read over and over
     parts = []
     for k in range(n):
         start, end = cps[k], min(cps[k + 1], ccp_text)
@@ -329,20 +333,29 @@ def unsafe_xml(head: bytes) -> bool:
     return b"<!ENTITY" in head or bool(_INTERNAL_SUBSET.search(head))
 
 
-def _xml(z: zipfile.ZipFile, name: str) -> Optional[ET.Element]:
+def _xml(z: zipfile.ZipFile, name: str, left: Optional[list] = None) -> Optional[ET.Element]:
+    """One XML member, parsed. ``left``: [elements that may still be read], shared by the parts of one file."""
+    left = left if left is not None else [MAX_ELEMENTS]
     try:
         info = z.getinfo(name)
     except KeyError:
         return None
     if info.file_size > MAX_XML:
         raise DocumentError("The document is too big to show")
-    data = z.read(info)
-    if unsafe_xml(data[:PROLOG]):
-        raise DocumentError("The document defines its own XML entities, which no office program writes; not read")
-    try:
-        return ET.fromstring(data)
-    except ET.ParseError as e:
-        raise DocumentError("The document's text is damaged") from e
+    left[0] -= info.file_size // 256                       # long text costs too, also when a file names one part many times
+    with z.open(info) as f:
+        if unsafe_xml(f.read(PROLOG)):
+            raise DocumentError("The document defines its own XML entities, which no office program writes; not read")
+    with z.open(info) as f:
+        try:
+            events = ET.iterparse(f, events=("start",))
+            for _ in events:
+                left[0] -= 1
+                if left[0] < 0:
+                    raise DocumentError("The document is too big to show")
+            return events.root
+        except ET.ParseError as e:
+            raise DocumentError("The document's text is damaged") from e
 
 
 def _styles(styles: Optional[ET.Element]) -> tuple:
@@ -430,6 +443,8 @@ def md_table(rows_md: list) -> str:
     if not rows_md:
         return ""
     width = max(len(r) for r in rows_md) or 1
+    if width * len(rows_md) > MAX_EMPTY_CELLS + 10 * sum(len(r) for r in rows_md):
+        raise DocumentError("A table in the document is too big to show")
     lines = []
     for i, row in enumerate(rows_md):
         row = [c.replace("\\\n", " ").replace("\n", " ") for c in row] + [""] * (width - len(row))

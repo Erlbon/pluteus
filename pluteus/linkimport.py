@@ -20,7 +20,7 @@ class CopyError(Exception):
 def _why(status: int, body: bytes, name: str) -> str:
     try:
         reason = json.loads(body).get("reason")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         reason = None
     if reason == "not-trusted":
         return "%s has not marked this link as one of its own, so it will not hand over its users. An administrator there can mark it." % name
@@ -72,7 +72,7 @@ def fetch(name: str, address: str, key: str) -> tuple:
         raise CopyError(_why(status, body, name))
     try:
         listed = json.loads(body)["users"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         listed = None
     if not isinstance(listed, list):
         raise CopyError("%s sent users that cannot be read." % name)

@@ -119,6 +119,7 @@ class Entry:
     path: str = ""        # real (extended-length) path, set for files
     src: str = ""         # real path of the entry itself (files and folders), used to read its size and date later
     has_stat: bool = True  # False: size and mtime were not read yet (list_dir(stat=False)); see Library.with_stats
+    is_link: bool = False  # a symbolic link or a junction: what it leads to may lie under other markers
 
 
 @dataclass(frozen=True)
@@ -315,14 +316,19 @@ class Library:
         asked, base = os.path.normcase(path), os.path.normcase(self._asked_top(user, root_name)).rstrip(os.sep)
         if asked.startswith(base) and asked[len(base):].strip(os.sep) == real[len(top):].strip(os.sep):
             return
+        if any(self._closed_to(user, self._marks(folder)) for folder in self._folders_down(top_path, real_path)):
+            raise NotFound("closed")
+
+    @staticmethod
+    def _folders_down(top_path: str, real_path: str) -> list:
+        """The real folders from the root down to a real path inside it; of a file, the ones it lies in."""
         segs = [s for s in real_path[len(top_path):].split(os.sep) if s]
         if segs and not os.path.isdir(real_path):
             segs.pop()                                          # a file: its folders carry the markers
-        folder = top_path
-        for seg in [""] + segs:
-            folder = os.path.join(folder, seg) if seg else folder
-            if self._closed_to(user, self._marks(folder)):
-                raise NotFound("closed")
+        folders = [top_path]
+        for seg in segs:
+            folders.append(os.path.join(folders[-1], seg))
+        return folders
 
     def canonical_parts(self, user: User, root_name: str, info, requested: tuple) -> tuple:
         """The path below the root with the exact spelling on disk. Windows ignores letter case, so a request for
@@ -369,14 +375,15 @@ class Library:
                                 or not e.is_file():
                             continue
                         st = e.stat() if stat else None
-                        if _is_link(e):
+                        link = _is_link(e)
+                        if link:
                             self._inside(user, root_name, e.path)   # a link is listed only when what it leads to may be opened
                     except (OSError, NotFound):
                         continue
                     entry = Entry(name, self.display_name(name) if is_dir else name, is_dir,
                                   0 if (is_dir or st is None) else st.st_size,
                                   clamp_time(st.st_mtime) if st is not None else 0.0, parts + (name,),
-                                  "" if is_dir else e.path, e.path, st is not None)
+                                  "" if is_dir else e.path, e.path, st is not None, link)
                     (dirs if is_dir else files).append(entry)
         except OSError as err:
             if err.errno in (errno.ENOENT, errno.ENOTDIR):
@@ -392,17 +399,24 @@ class Library:
         return dirs + files
 
     def adult_marks(self, root_name: str, parts, entries: list) -> tuple:
-        """(is this folder adult, the names of its subfolders that are), for a folder just listed. A folder is adult when it or any folder
-        above it (up to the library itself) carries the adult marker; everything inside an adult folder is adult. A marker that cannot be
-        looked for counts as there (see _marks)."""
+        """(is this folder adult, the names in it that are), for a folder just listed. A folder is adult when it or any folder above it (up to
+        the library itself) carries the adult marker, on the path that was asked for or on the real one behind a link; everything inside an
+        adult folder is adult, and so is a link into one. A marker that cannot be looked for counts as there (see _marks)."""
         path = longpath(self.cfg.roots[root_name].path)
         adult = self._marks(path).adult
         for seg in parts:
             path = os.path.join(path, seg)
             adult = adult or self._marks(path).adult
+        if adult or self.leads_to_adult(root_name, parts):
+            return True, {e.name for e in entries if e.is_dir}
         dirs = [e for e in entries if e.is_dir]
-        flags = [adult] * len(dirs) if adult else [m.adult for m in self._marks_many([e.src for e in dirs])]
-        return adult, {e.name for e, flag in zip(dirs, flags) if flag}
+        names = {e.name for e, m in zip(dirs, self._marks_many([e.src for e in dirs])) if m.adult}
+        return False, names | {e.name for e in entries if e.is_link and self.leads_to_adult(root_name, e.parts)}
+
+    def leads_to_adult(self, root_name: str, parts) -> bool:
+        """Whether what this path really is (past symbolic links and junctions) lies in an adult folder. For a path already found servable."""
+        real = os.path.realpath(os.path.join(longpath(self.cfg.roots[root_name].path), *parts))
+        return any(self._marks(folder).adult for folder in self._folders_down(self._real[root_name], real))
 
     def with_stats(self, entries: list) -> list:
         """The same entries with their size and date read (in parallel when there are many). Entries that have them
@@ -465,6 +479,22 @@ class Library:
         st = os.stat(path)
         return FileInfo(path, name, MIME_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream",
                         st.st_size, clamp_time(st.st_mtime))
+
+    def out_of_reach(self, user: User, root_name: str, parts) -> bool:
+        """Whether the storage gives no answer about this path now (a drive that is away, a share that dropped out), so that "not found" does
+        not mean deleted. A library without anything in it counts too: a drive that is not mounted leaves an empty folder in Docker."""
+        path = self._asked_top(user, root_name)
+        try:
+            with os.scandir(path) as it:
+                if next(it, None) is None and root_name != UPLOADS_ROOT:
+                    return True
+        except OSError:
+            return True
+        folders = [path]
+        for seg in parts[:-1]:
+            folders.append(os.path.join(folders[-1], seg))
+        markers = (self.cfg.adult_marker, self.cfg.private_marker, self.cfg.hidden_marker)
+        return any(self._probe(p) is None for p in (os.path.join(path, *parts), *(os.path.join(f, m) for f in folders for m in markers)))
 
     # ---- write access: only ever inside the user's own upload folder ---------------------------------------------
     def upload_dir(self, user: User, parts) -> str:

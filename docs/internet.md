@@ -24,6 +24,12 @@ cookie_secure = "always"      # send the login cookie over HTTPS only
 
 Set `trust_proxy = true` only behind your own proxy. Without a proxy, a visitor can pretend to have another address.
 
+> [!WARNING]
+> Always set `trust_proxy = true` behind a proxy on the same computer. The status page (`/status`) needs no login on the computer itself. nginx, unless
+> you tell it otherwise, does not say that a visitor came from outside. Without this setting, Pluteus can then take every visitor for you and show
+> them your addresses, library names and the last lines of the log. With nginx, also pass the visitor's address and the host name on:
+> `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-For $remote_addr;` and `proxy_set_header X-Forwarded-Proto $scheme;`.
+
 With `host = "127.0.0.1"`, the devices in your home also use the public address.
 
 1. Check the file: `pluteus check-config --config config.toml`

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 MAX_ROWS = 5000
 MAX_COLS = 100
 MAX_CELL = 1000
+MAX_CHARS = 8_000_000                              # of all cells together: the page is built in memory
 _NUMBER = re.compile(r"^[-+]?[\d\s.,']+%?$")
 
 
@@ -58,11 +59,11 @@ def from_rows(rows: list) -> Table:
 
 
 def _fill(table: Table, rows) -> Table:
-    width = 0
+    width = chars = 0
     for row in rows:
         if not row:
             continue
-        if len(table.rows) >= MAX_ROWS:
+        if len(table.rows) >= MAX_ROWS or chars > MAX_CHARS:
             table.rows_cut = True
             break
         if len(row) > MAX_COLS:
@@ -72,6 +73,7 @@ def _fill(table: Table, rows) -> Table:
             if len(cell) > MAX_CELL:
                 row[i] = cell[:MAX_CELL] + "…"
                 table.cells_cut += 1
+        chars += sum(map(len, row))
         width = max(width, len(row))
         table.rows.append(row)
     if not table.rows:

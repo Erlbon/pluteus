@@ -6,6 +6,7 @@ notes and the thumbnail maker stay in app.py and are handed in.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -129,6 +130,8 @@ def file_handlers(*, cfg, lib, meta, make_thumb_in_turn) -> tuple:
 
 
 def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_notes, note_candidate, about_url, make_thumb_in_turn) -> list:
+    office_turns = asyncio.Semaphore(2)              # an Office file may take seconds and hundreds of MB: two at a time, the rest wait holding no thread
+
     @guarded("web")
     async def browse(request: Request, user):
         root = request.path_params["root"]
@@ -451,8 +454,10 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
                 return HTMLResponse(found[0], headers={"Content-Security-Policy": found[1]})
         sheet = request.query_params.get("sheet", "")
         sheet = int(sheet) if sheet.isdigit() and len(sheet) < 6 else -1
-        page = await run_in_threadpool(view_page, user, root, parts, info, kind, as_text, sheet)
-        return HTMLResponse(page)
+        if kind in ("document", "sheet") and not as_text:
+            async with office_turns:
+                return HTMLResponse(await run_in_threadpool(view_page, user, root, parts, info, kind, as_text, sheet))
+        return HTMLResponse(await run_in_threadpool(view_page, user, root, parts, info, kind, as_text, sheet))
 
     @guarded("media")
     async def raw(request: Request, user):

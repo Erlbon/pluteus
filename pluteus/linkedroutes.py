@@ -27,6 +27,7 @@ page without a call; a page of the server asks again, and says in words when it 
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 import hashlib
@@ -36,6 +37,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from urllib.parse import quote, urlencode
 
 from starlette.background import BackgroundTask
@@ -44,10 +46,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import kinds, linkclient, vault, web
+from . import kinds, linkclient, safetext, vault, web
 from .bodies import read_place
 from .fs import Entry, NotFound, PathError, check_segment, clamp_time
 from .libraryroutes import _page_number, _parts, attachment
+from .linkapi import ADULT
 from .linkclient import LinkError
 from .urls import LinkedUrls
 
@@ -58,6 +61,7 @@ CONTENT_RANGE = re.compile(r"bytes (?:\d+-\d+|\*)/(?:\d+|\*)")
 ONE_DAY = re.compile(r"private, max-age=\d{1,9}")
 log = logging.getLogger("pluteus.linkedroutes")
 ADULT_KEPT = 60                 # seconds a folder's adult mark is remembered, so a page of covers does not ask for it once per cover
+AT_ONCE = 6                      # calls to one linked server at a time: a slow one may not hold the threads the rest of the site needs
 RETRY_AFTER = 30.0               # seconds between the tries to send places that did not go over (card 131B)
 
 
@@ -81,7 +85,7 @@ def _refused(body: bytes, name: str, reader: str) -> Problem | None:
     """The words for a 403 that the other server gave on purpose (linkapi.py's `reason`), or None for any other kind."""
     try:
         reason = json.loads(body).get("reason")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
     if reason == "not-trusted":
         return Problem("%s has not marked this link as one of its own, so it will not take your name and nothing is shown. An administrator there can "
@@ -106,7 +110,7 @@ def _json(status: int, body: bytes, name: str, path: str, reader: str = "") -> d
         raise Problem("%s answered with an error (HTTP %d)." % (name, status))
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
         raise Problem("%s did not answer like a Pluteus link server." % name)
@@ -118,7 +122,17 @@ def _number(value, high: float) -> float:
 
 
 def _text(value) -> str:
-    return value.strip()[:300] if isinstance(value, str) else ""
+    return safetext.clean(value.strip()[:300]) if isinstance(value, str) else ""
+
+
+def _plain_name(value) -> bool:
+    """Whether this can be one name in a path, and be written into an address."""
+    try:
+        check_segment(value)
+        value.encode("utf-8")
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
 
 
 def _meta(meta: dict) -> dict:
@@ -132,11 +146,10 @@ def _their_place(body: bytes):
     cut to now, so a clock that runs ahead over there cannot make its place the newest for ever."""
     try:
         data = json.loads(body)
-    except ValueError:
+        locator, percent, saved = data.get("locator"), data.get("percent"), data.get("updated")
+        str(locator).encode("utf-8")
+    except (ValueError, AttributeError, RecursionError):
         return None
-    if not isinstance(data, dict):
-        return None
-    locator, percent, saved = data.get("locator"), data.get("percent"), data.get("updated")
     if not isinstance(locator, str) or not 0 < len(locator) <= 2048:
         return None
     if any(isinstance(n, bool) or not isinstance(n, (int, float)) for n in (percent, saved)) or not (0 <= percent <= 1 and 0 < saved < 4e9):
@@ -150,11 +163,7 @@ def _listing(items: list, parts: tuple, may_adult: bool) -> tuple:
     entries, metas, pages, dropped = [], {}, {}, 0
     for item in items:
         name = item.get("name") if isinstance(item, dict) else None
-        if not isinstance(name, str):
-            continue
-        try:
-            check_segment(name)
-        except PathError:
+        if not _plain_name(name):
             continue
         if item.get("adult") and not may_adult:
             dropped += 1
@@ -175,6 +184,11 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
     call made. unfinished(user, limit) is the linked books the user left unfinished, as rows for the home page's list, no call made either."""
     last: dict = {}              # name -> [when it last answered, when it first failed since]
     adult_of: dict = {}          # (name, library, folder parts) -> (adult mark, until when it is kept)
+    turns = weakref.WeakValueDictionary()                        # name -> asyncio.Semaphore, there while someone holds or waits for it
+
+    def turn(name: str) -> asyncio.Semaphore:
+        """`async with turn(name):` around a call to a linked server. Those who wait do so on the event loop and hold no worker thread."""
+        return turns.setdefault(name, asyncio.Semaphore(AT_ONCE))
 
     def seen(name: str, answered: bool) -> None:
         row = last.setdefault(name, [None, None])
@@ -262,10 +276,11 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         @guarded("web")
         @functools.wraps(handler)
         async def wrapper(request: Request, user):
+            name = request.path_params["server"]
             try:
-                return await handler(request, user)
+                async with turn(name):
+                    return await handler(request, user)
             except Problem as p:
-                name = request.path_params["server"]
                 return HTMLResponse(web.linked_page(page_ctx(user, name), name, problem=p.text), p.status)
         return wrapper
 
@@ -274,7 +289,8 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         @functools.wraps(handler)
         async def wrapper(request: Request, user):
             try:
-                return await handler(request, user)
+                async with turn(request.path_params["server"]):
+                    return await handler(request, user)
             except Problem as p:
                 return PlainTextResponse(p.text, p.status)
         return wrapper
@@ -287,7 +303,7 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             found = ask(target(user, name), name, "/link/v1").get("libraries")
             if not isinstance(found, list):
                 raise Problem("%s did not answer like a Pluteus link server." % name)
-            return [f["name"] for f in found if isinstance(f, dict) and isinstance(f.get("name"), str) and (user.adult or not f.get("adult"))]
+            return [f["name"] for f in found if isinstance(f, dict) and _plain_name(f.get("name")) and (user.adult or not f.get("adult"))]
         return HTMLResponse(web.linked_page(page_ctx(user, name), name, libraries=await run_in_threadpool(libraries)))
 
     @as_page
@@ -313,7 +329,7 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         try:
             entries, metas, comic_pages, dropped = _listing(data["entries"], parts, user.adult)
             page, count, total = int(data["page"]), int(data["pages"]), int(data["total"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise Problem("%s did not answer like a Pluteus link server." % name)
         covers = "thumbnails" in about.get("supports", ()) if isinstance(about.get("supports"), list) else False
         wanted = asked or (await run_in_threadpool(state.get_prefs, user.name)).get("view")
@@ -382,6 +398,9 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         if got.status == 404:
             got.close()
             raise NotFound("not there on the linked server")
+        if ADULT in got.headers and not user.adult:              # a link in an ordinary folder that leads into an adult one
+            got.close()
+            raise NotFound("in an adult folder")
         if got.status not in (200, 206, 304, 416):
             refusal = _refused(next(got.body, b""), name, reader) if got.status == 403 and reader else None
             got.close()
@@ -407,7 +426,19 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
         if got.status == 304:
             got.close()
             return Response(status_code=304, headers={k: v for k, v in out.items() if k in ("ETag", "Cache-Control", "X-Content-Type-Options")})
-        return StreamingResponse(got.body, status_code=got.status, headers=out, background=BackgroundTask(got.close))
+
+        async def body():
+            pieces = iter(got.body)
+            try:
+                while True:
+                    async with turn(name):                       # a turn for each piece, so a long download keeps nobody else waiting
+                        piece = await run_in_threadpool(next, pieces, b"")
+                    if not piece:
+                        return
+                    yield piece
+            finally:
+                got.close()
+        return StreamingResponse(body(), status_code=got.status, headers=out, background=BackgroundTask(got.close))
 
     @as_file
     async def download(request: Request, user):
@@ -434,8 +465,8 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
 
     def deliver(username: str, name: str, root: str, path: str, locator: str, percent: float, updated: float) -> bool:
         """Send this user's place in one book to the server that owns it, on a link that names the reader (a guest link keeps the place here: nothing
-        is sent). True when it is settled: taken, or refused in a way another try would not change (no such user, book or key there). False when
-        the server cannot be reached or fails itself: the place waits for the background job."""
+        is sent). It is settled when it is taken, or refused in a way another try would not change (no such user, book or key there). Otherwise it
+        waits for the background job. False when that is because the server cannot be reached, so that nothing else can go there now either."""
         try:
             address, key, reader = link_for(username, name)
             if not reader:
@@ -449,19 +480,25 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             keep_trying()
             return False
         seen(name, True)
-        if status >= 500:
+        if status >= 500:                                        # that server has trouble with this book, perhaps not with the next
             state.linked_unsent(username, name, root, path)
             keep_trying()
-            return False
+            return True
         state.linked_sent(username, name, root, path, updated)
         return True
 
     def send_waiting() -> None:
-        """One round: every place that is waiting goes to its server; a server that does not answer is left alone until the next round."""
+        """One round: every place that is waiting (-1: no limit, or old ones that fail would keep the rest out) goes to its server; a server that
+        cannot be reached is left alone until the next round."""
         down = set()
-        for r in state.linked_waiting(100):
-            if r["name"] not in down and not deliver(r["username"], r["name"], r["root"], r["path"], r["locator"], r["percent"], r["updated"]):
-                down.add(r["name"])
+        for r in state.linked_waiting(-1):
+            if r["name"] in down:
+                continue
+            try:
+                if not deliver(r["username"], r["name"], r["root"], r["path"], r["locator"], r["percent"], r["updated"]):
+                    down.add(r["name"])
+            except Exception:                                    # whatever one place runs into, the others still go
+                log.exception("sending a waiting place to the linked server %r failed", r["name"][:40])
 
     def keep_trying() -> None:
         """Starts the thread that sends waiting places every RETRY_AFTER seconds until none is left (card 131B). One at a time."""
@@ -523,12 +560,14 @@ def linked_routes(*, cfg, state, link_vault, guarded, ctx_for, urls) -> tuple:
             now = time.time()
             if not await run_in_threadpool(state.linked_place_put, *book, user.adult, *place, now):
                 raise NotFound("not a book this user opened")
-            await run_in_threadpool(deliver, *book, *place, now)
+            async with turn(book[1]):
+                await run_in_threadpool(deliver, *book, *place, now)
             return JSONResponse({"ok": True})
         saved = await run_in_threadpool(state.linked_place, *book, user.adult)
         if saved is None:
             raise NotFound("not a book this user opened")
-        return JSONResponse(await run_in_threadpool(newest, user, book, saved))
+        async with turn(book[1]):
+            return JSONResponse(await run_in_threadpool(newest, user, book, saved))
 
     @guarded("web")
     async def dismiss(request: Request, user):

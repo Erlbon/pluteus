@@ -4,6 +4,7 @@ with the reader (commit d3f7956)."""
 import os
 import shutil
 import struct
+import time
 import zipfile
 
 import pytest
@@ -141,6 +142,16 @@ def test_rtf_unicode_escapes_skip_their_fallback_and_hidden_groups_stay_hidden(t
     doc = od.read_document(str(rtf))
     assert doc.plain == "Olé and café\n\nbold {x}\n\n7"
     assert "Someone" not in doc.plain and "Hidden" not in doc.plain
+
+
+def test_a_small_hostile_file_costs_neither_minutes_nor_memory(tmp_path, monkeypatch):
+    (tmp_path / "a.rtf").write_bytes(b"{\\rtf1" + b"\\f1" * 24000 + b" hello}")               # 72 KB: it once took 50 seconds, with the whole server waiting
+    began = time.monotonic()
+    assert od.read_document(str(tmp_path / "a.rtf")).plain == "hello" and time.monotonic() - began < 10
+    monkeypatch.setattr(od, "MAX_ELEMENTS", 1000)
+    make_docx(tmp_path / "a.docx", para("words") + "<w:p/>" * 2000)
+    with pytest.raises(od.DocumentError, match="too big"):
+        od.read_document(str(tmp_path / "a.docx"))
 
 
 def test_a_presentation_gives_each_slide_with_title_bullets_tables_and_notes():

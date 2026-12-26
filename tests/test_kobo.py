@@ -2,11 +2,13 @@
 import base64
 import io
 import json
+import shutil
 
 import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
+from conftest import basic
 from epub_factory import make_epub
 from pluteus import keypath
 from pluteus.app import create_app
@@ -123,6 +125,36 @@ def test_a_book_taken_off_the_list_is_removed_from_the_kobo(client):
     assert items == [{"ChangedEntitlement": {"BookEntitlement": items[0]["ChangedEntitlement"]["BookEntitlement"]}}]
     assert items[0]["ChangedEntitlement"]["BookEntitlement"]["IsRemoved"] is True
     assert sync(client, headers["x-kobo-synctoken"])[0] == []
+
+
+def test_nothing_leaves_the_kobo_while_the_library_is_away_but_a_deleted_book_does(client, lib):
+    shelve(client, "Dune.epub")
+    shelve(client, "Emma.kepub.epub")
+    shelve(client, "Series", is_dir=True)
+    items, headers = sync(client)
+    assert len(items) == 4
+    (lib / "b").rename(lib / "away")
+    items, headers = sync(client, headers["x-kobo-synctoken"])
+    assert items == []                                                             # the drive is gone
+    (lib / "b").mkdir()
+    client.app.state.state.shelf_remove("alice", "next", "b", "Emma.kepub.epub")
+    items, headers = sync(client, headers["x-kobo-synctoken"])                     # not mounted in Docker: an empty folder
+    assert [i["ChangedEntitlement"]["BookEntitlement"]["Id"] for i in items] == [book_id("b", "Emma.kepub.epub")]     # taken off the list by the user
+    (lib / "b").rmdir()
+    (lib / "away").rename(lib / "b")
+    (lib / "b" / "Series" / "01 One.epub").unlink()
+    items, headers = sync(client, headers["x-kobo-synctoken"])
+    assert [(i["ChangedEntitlement"]["BookEntitlement"]["Id"], i["ChangedEntitlement"]["BookEntitlement"]["IsRemoved"]) for i in items] \
+        == [(book_id("b", "Series/01 One.epub"), True)]
+    assert sync(client, headers["x-kobo-synctoken"])[0] == []
+
+
+def test_a_file_name_that_is_not_valid_text_is_left_out_of_the_sync_and_the_ereader_page(client, lib):
+    shutil.copy(lib / "b" / "Dune.epub", lib / "b" / "Series" / "caf\udce9.epub")
+    shelve(client, "Series", is_dir=True)
+    assert len(sync(client)[0]) == 2
+    page = client.get("/ereader/b/Series", headers=basic("alice", "pw"))
+    assert page.status_code == 200 and "01 One.epub" in page.text
 
 
 def test_a_book_removed_on_the_kobo_is_not_sent_again_until_it_is_put_on_the_list_again(client):

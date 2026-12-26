@@ -30,6 +30,8 @@ ODS_EXTENSIONS = (".ods", ".ots")
 MAX_ROWS = 20000
 MAX_COLS = 256
 MAX_CELLS = 1_000_000
+MAX_WORK = 6_000_000                               # XML elements or records read of one workbook, whether or not they hold a value
+MAX_SLOTS = 20_000_000                             # places in the tables handed out, empty ones included
 
 
 @dataclass
@@ -119,13 +121,25 @@ def value_text(value: float, kind: str, date1904: bool) -> str:
     return number_text(value)
 
 
+def _budget() -> list:
+    """[cells, elements or records, places in the tables] a workbook may still use."""
+    return [MAX_CELLS, MAX_WORK, MAX_SLOTS]
+
+
 class _Grid:
     """Cells put in by row and column (0-based), handed out as rows of equal width; the limits are kept here."""
 
     def __init__(self, budget: list) -> None:
         self.cells: dict = {}
         self.cut = False
-        self.budget = budget                       # [cells left for the whole workbook], shared by its sheets
+        self.budget = budget                       # what is left for the whole workbook, shared by its sheets: see _budget
+
+    def work(self) -> bool:
+        """Count one element or record read; False when the workbook has had its share (the sheet is then cut)."""
+        self.budget[1] -= 1
+        if self.budget[1] < 0:
+            self.cut = True
+        return self.budget[1] >= 0
 
     def put(self, row: int, col: int, text: str) -> None:
         if text == "":
@@ -142,9 +156,13 @@ class _Grid:
             return []
         height = max(r for r, _ in self.cells) + 1
         width = max(c for _, c in self.cells) + 1
+        if height * width > self.budget[2]:
+            height, self.cut = self.budget[2] // width, True
+        self.budget[2] -= height * width
         out = [[""] * width for _ in range(height)]
         for (r, c), text in self.cells.items():
-            out[r][c] = text
+            if r < height:
+                out[r][c] = text
         return out
 
 
@@ -202,7 +220,7 @@ def xlsx_sheets(path: str) -> list:
             if sst is not None:
                 strings = [_rich_text(si) for si in sst.iter(S + "si")]
             kinds = _xlsx_style_kinds(_xml(z, "xl/styles.xml"))
-            budget = [MAX_CELLS]
+            budget = _budget()
             sheets = []
             for sh in book.iter(S + "sheet"):
                 target = targets.get(sh.get(REL + "id", ""))
@@ -210,7 +228,10 @@ def xlsx_sheets(path: str) -> list:
                     continue                                  # a chart sheet or a dialog sheet: no cells
                 sheet = Sheet(sh.get("name", "?"), hidden=sh.get("state", "visible") != "visible")
                 grid = _Grid(budget)
-                _xlsx_cells(z, target, strings, kinds, date1904, grid)
+                if budget[0] > 0 and budget[1] > 0:
+                    _xlsx_cells(z, target, strings, kinds, date1904, grid)
+                else:
+                    grid.cut = True
                 sheet.rows, sheet.cut = grid.rows(), grid.cut
                 sheets.append(sheet)
             return sheets
@@ -244,30 +265,40 @@ def _xlsx_cells(z: zipfile.ZipFile, name: str, strings: list, kinds: list, date1
         info = z.getinfo(name)
     except KeyError:
         return
-    if info.file_size > MAX_XML * 4:
+    if info.file_size > MAX_XML * 2:
         grid.cut = True
         return
+    grid.budget[1] -= info.file_size // 64                  # long text costs too, also when many tabs name one part
     with z.open(info) as f:
         if unsafe_xml(f.read(PROLOG)):
             raise DocumentError("The workbook has a construct Excel does not write; not read")
-    next_row = 0
+    row, col, cell_depth = -1, 0, 0
+    above: list = []                                        # the open elements, outermost first
     with z.open(info) as f:
         try:
-            for _event, el in ET.iterparse(f, events=("end",)):
-                if el.tag == S + "row":
-                    if el.get("r", "").isdigit():
-                        next_row = int(el.get("r")) - 1
-                    col = 0
-                    for c in el.findall(S + "c"):
-                        m = _REF.match(c.get("r", ""))
-                        if m:
-                            col = _column(m.group(1))
-                        grid.put(next_row, col, _xlsx_value(c, strings, kinds, date1904))
-                        col += 1
-                    next_row += 1
-                    el.clear()
-                    if grid.cut and next_row >= MAX_ROWS:
+            for event, el in ET.iterparse(f, events=("start", "end")):
+                if event == "start":
+                    if not grid.work():
                         break
+                    if el.tag == S + "row":
+                        row, col = int(el.get("r")) - 1 if el.get("r", "").isdigit() else row + 1, 0
+                        if grid.cut and row >= MAX_ROWS:
+                            break
+                    elif el.tag == S + "c" and not cell_depth:
+                        cell_depth = len(above) + 1
+                    above.append(el)
+                    continue
+                above.pop()
+                if el.tag == S + "sheetData":
+                    break
+                if len(above) + 1 == cell_depth:
+                    m = _REF.match(el.get("r", ""))
+                    if m:
+                        col = _column(m.group(1))
+                    grid.put(row, col, _xlsx_value(el, strings, kinds, date1904))
+                    col, cell_depth = col + 1, 0
+                if not cell_depth and above:
+                    above[-1].clear()                       # only an open cell is kept: millions of empty rows would fill the memory
         except ET.ParseError as e:
             raise DocumentError("A sheet of the workbook is damaged") from e
 
@@ -328,15 +359,15 @@ class _Pieces:
             raise DocumentError("The workbook's string table is cut short")
 
     def read(self, n: int) -> bytes:
-        out = b""
+        out = []
         while n > 0:
             self._ensure()
             piece = self.pieces[self.i]
             take = piece[self.pos:self.pos + n]
             self.pos += len(take)
             n -= len(take)
-            out += take
-        return out
+            out.append(take)
+        return b"".join(out)
 
     def chars(self, count: int, wide: bool) -> str:
         out = []
@@ -426,10 +457,10 @@ def _biff8(data: bytes) -> list:
             xf_formats.append(struct.unpack_from("<H", body, 2)[0])
         elif rid == 0x00FC:
             pieces = [body]
-            for rid2, body2, _ in records[n + 1:]:
-                if rid2 != 0x003C:
+            for k in range(n + 1, len(records)):
+                if records[k][0] != 0x003C:
                     break
-                pieces.append(body2)
+                pieces.append(records[k][1])
             reader = _Pieces(pieces)
             _total, unique = struct.unpack("<II", reader.read(8))
             try:
@@ -443,7 +474,7 @@ def _biff8(data: bytes) -> list:
             kinds.append(format_kind(formats[fid]))
         else:
             kinds.append("date" if fid in DATE_FORMAT_IDS else "percent" if fid in PERCENT_FORMAT_IDS else "")
-    budget = [MAX_CELLS]
+    budget = _budget()
     sheets = []
     for pos, name, hidden, kind in bound:
         if kind != 0:
@@ -470,6 +501,8 @@ def _biff8_cells(data: bytes, start: int, sst: list, kinds: list, date1904: bool
     pending = None                                         # a formula whose string result follows in a STRING record
     first = True
     for rid, b, _pos in _records(data, start):
+        if not grid.work():
+            return
         if first:
             first = False
             if rid != 0x0809:
@@ -575,12 +608,12 @@ def ods_sheets(path: str) -> list:
                 info = z.getinfo("content.xml")
             except KeyError:
                 raise DocumentError("This zip file is not a spreadsheet") from None
-            if info.file_size > MAX_XML * 4:
+            if info.file_size > MAX_XML * 2:
                 raise DocumentError("The spreadsheet is too big to show")
             with z.open(info) as f:
                 if unsafe_xml(f.read(PROLOG)):
                     raise DocumentError("The spreadsheet has a construct LibreOffice does not write; not read")
-            budget = [MAX_CELLS]
+            budget = _budget()
             sheets: list = []
             grid: Optional[_Grid] = None
             row = 0
@@ -594,14 +627,20 @@ def ods_sheets(path: str) -> list:
                 elif el.tag == STYLE + "style" and el.get(STYLE + "data-style-name"):
                     cell_data[el.get(STYLE + "name", "")] = el.get(STYLE + "data-style-name")
             cell_kinds = _Lookup(cell_data, data_kinds)
+            above: list = []                               # the open elements, outermost first
             with z.open(info) as f:
                 for event, el in ET.iterparse(f, events=("start", "end")):
                     if event == "start":
+                        above.append(el)
+                        budget[1] -= 1
+                        if budget[1] < 0:
+                            break
                         if el.tag == TABLE + "table":
                             sheets.append(Sheet(el.get(TABLE + "name", "?"),
                                                 hidden=el.get(TABLE + "style-name", "") in hidden_tables))
                             grid, row = _Grid(budget), 0
                         continue
+                    above.pop()
                     if el.tag in _DATA_STYLE_KINDS:
                         data_kinds[el.get(STYLE + "name", "")] = _DATA_STYLE_KINDS[el.tag]
                     elif el.tag == STYLE + "style":
@@ -619,18 +658,24 @@ def ods_sheets(path: str) -> list:
                             if cell.tag in (TABLE + "table-cell", TABLE + "covered-table-cell"):
                                 values.append((_ods_value(cell, cell_kinds), _repeat(cell, "number-columns-repeated")))
                         if any(v for v, _ in values):
-                            for r in range(min(rows, MAX_ROWS + 1)):
+                            grid.cut = grid.cut or row + rows > MAX_ROWS
+                            for r in range(row, min(row + rows, MAX_ROWS)):
                                 col = 0
                                 for text, times in values:
-                                    for _ in range(min(times, MAX_COLS + 1)):
-                                        grid.put(row + r, col, text)
-                                        col += 1
+                                    if text and grid.work():
+                                        for c in range(col, min(col + times, MAX_COLS + 1)):
+                                            grid.put(r, c, text)
+                                    col += times
+                                if budget[0] <= 0 or budget[1] <= 0:
+                                    break
                         row += rows
-                        el.clear()
+                        above[-1].clear()                  # the rows read so far, empty ones too
                     elif el.tag == TABLE + "table" and grid is not None:
                         sheets[-1].rows, sheets[-1].cut = grid.rows(), grid.cut
                         grid = None
                         el.clear()
+            if grid is not None:                           # stopped inside a sheet: what was read of it
+                sheets[-1].rows, sheets[-1].cut = grid.rows(), True
             return sheets
     except zipfile.BadZipFile as e:
         raise DocumentError("The spreadsheet is damaged") from e
