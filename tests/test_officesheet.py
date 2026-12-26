@@ -3,6 +3,7 @@ saved by Excel with personal information removed; the .xlsx tests build their ow
 with the reader (commit d3f7956), plus the .ods test from its test_readers.py."""
 import os
 import struct
+import time
 import zipfile
 
 import pytest
@@ -69,8 +70,9 @@ def make_xlsx(path, sheets, strings=(), date1904=False, extra=None):
                    f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>')
         if "xl/sharedStrings.xml" not in (extra or {}):
             z.writestr("xl/sharedStrings.xml", f'<sst {S}>' + "".join(strings) + "</sst>")
-        z.writestr("xl/styles.xml", f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>'
-                                    '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="10"/><xf numFmtId="14"/></cellXfs></styleSheet>')
+        if "xl/styles.xml" not in (extra or {}):
+            z.writestr("xl/styles.xml", f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>'
+                                        '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="10"/><xf numFmtId="14"/></cellXfs></styleSheet>')
         for i, (_, data) in enumerate(sheets):
             z.writestr(f"xl/worksheets/sheet{i + 1}.xml", f'<worksheet {S}><sheetData>{data}</sheetData></worksheet>')
         for name, text in (extra or {}).items():
@@ -114,6 +116,31 @@ def test_empty_rows_count_too_and_all_tabs_share_one_limit(tmp_path, monkeypatch
     first, second, third = osh.read_workbook(make_xlsx(tmp_path / "a.xlsx", [("A", value), ("B", value + "<row/>" * 5000), ("C", value)])).sheets
     assert (first.rows, first.cut) == ([["1"]], False) and (second.rows, second.cut) == ([["1"]], True)
     assert (third.rows, third.cut) == ([], True)
+
+
+def test_a_small_workbook_does_not_keep_the_reader_busy(tmp_path):
+    """Each of these took from 20 seconds to for ever; the number format also stopped the rest of the server."""
+    began = time.monotonic()
+    formats = "".join(f'<xf numFmtId="{200 + i % 2}"/>' for i in range(5000))
+    styles = (f'<styleSheet {S}><numFmts><numFmt numFmtId="200" formatCode="{"[" * 200_000}"/><numFmt numFmtId="201" formatCode="{"0" * 3_000_000}"/></numFmts>'
+              f'<cellXfs>{formats}</cellXfs></styleSheet>')
+    data = f'<row r="1"><c r="{"A" * 1_000_000}1" s="1"><v>7</v></c></row>'
+    assert osh.read_workbook(make_xlsx(tmp_path / "a.xlsx", [("S", data)], extra={"xl/styles.xml": styles})).sheets[0].rows == [["7"]]
+    blanks = ("<row>" + '<c t="s"><v>0</v></c>' * 250 + "</row>") * 400
+    sheet = osh.read_workbook(make_xlsx(tmp_path / "b.xlsx", [("S", blanks)], ['<si><t xml:space="preserve">' + " " * 50_000_000 + "</t></si>"])).sheets[0]
+    assert sheet.cut and len(sheet.rows) < 2
+    with pytest.raises(DocumentError, match="too many sheets"):
+        osh.read_workbook(make_xlsx(tmp_path / "c.xlsx", [("S", "")] * (osh.MAX_SHEETS + 1)))
+    assert time.monotonic() - began < 20
+
+
+def test_an_old_workbook_whose_tabs_share_one_sheet_is_damaged():
+    record = lambda rid, body=b"": struct.pack("<HH", rid, len(body)) + body
+    sheet = record(0x809, b"\0" * 16) + record(0x203, struct.pack("<HHHd", 0, 0, 0, 1.0)) * 100 + record(0x0A)
+    tabs = lambda n, at: record(0x809, b"\0" * 16) + record(0x85, struct.pack("<IBB", at, 0, 0) + b"\x01\x00a") * n + record(0x0A)
+    assert osh._biff8(tabs(1, len(tabs(1, 0))) + sheet)[0].rows == [["1"]]
+    with pytest.raises(DocumentError, match="overlap"):
+        osh._biff8(tabs(100, len(tabs(100, 0))) + sheet)
 
 
 def test_broken_hostile_and_foreign_files_are_errors_in_words(tmp_path):
