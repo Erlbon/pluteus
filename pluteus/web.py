@@ -870,6 +870,15 @@ def _queue_panel(ctx: Ctx, save: bool) -> str:
             % (escape(ctx.urls.playlists_api()), form))
 
 
+def _picture_panel() -> str:
+    """The picture of a video in the queue, under the player strip; shell.js puts its media element in it. Above it the line about a file
+    that was skipped."""
+    return ("<p class='pl-shell-skip' id='sp-skip' role='status' hidden></p>"
+            "<section class='pl-picture' id='sv' aria-label='Picture' hidden><div class='pl-picture-tools'>"
+            "<button type='button' id='sv-sound'>Sound only</button>"
+            "<button type='button' id='fs' aria-label='Full screen' title='Full screen'><span class='pl-icon pl-i-fullscreen'></span></button></div></section>")
+
+
 def shell_page(ctx: Ctx, start_url: str, playlists: bool = False) -> str:
     """The outer page: the pluteus bar, a slim player strip and the whole site in a frame below. The audio lives here, so it keeps
     playing while the frame goes from page to page (folders, readers). Pages shown in the frame hide their own bar (scheme.js)."""
@@ -884,7 +893,8 @@ def shell_page(ctx: Ctx, start_url: str, playlists: bool = False) -> str:
                 "<button type='button' class='pl-vol-btn' id='sp-close' aria-label='Close the player'>&times;</button>"))
     frame = ("<iframe class='pl-shell-frame' id='shell-frame' name='shell-frame' title='Pluteus' src='%s' allow='fullscreen; autoplay'></iframe>"
              % escape(start_url))
-    return layout("Pluteus", strip + _queue_panel(ctx, playlists) + frame, ctx, body_class="pl-shell-page", scripts=(ctx.urls.static("shell.js"),), shell=False)
+    return layout("Pluteus", strip + _picture_panel() + _queue_panel(ctx, playlists) + frame, ctx, body_class="pl-shell-page",
+                  scripts=(ctx.urls.static("player-common.js"), ctx.urls.static("shell.js")), shell=False)
 
 
 def iptv_page(ctx: Ctx, title: str, *, stations: list, download_url: str, text_url: str, back_url: str, page_url: str = "",

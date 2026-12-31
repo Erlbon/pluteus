@@ -55,8 +55,8 @@ def track(lib, urls, root: str, parts, title: str = "") -> dict:
     """One song or video as the player in the shell takes it (static/shell.js)."""
     item = {"title": title or os.path.splitext(parts[-1])[0], "url": urls.raw(root, parts), "view": urls.view(root, parts),
             "folder": lib.display_name(parts[-2]) if len(parts) > 1 else root}
-    if kinds.kind_of(parts[-1]) == "video":                     # the bar plays its sound; the link opens the picture
-        item["page"], item["linkText"] = item["view"], "Picture"
+    if kinds.kind_of(parts[-1]) == "video":                     # its picture shows under the bar; with "Sound only" a link in the bar brings it back
+        item["video"], item["page"], item["linkText"] = True, item["view"], "Picture"
     return item
 
 

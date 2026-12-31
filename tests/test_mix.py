@@ -56,7 +56,7 @@ BAND = ["odd", "song a", "song b", "song c"]
 def test_the_same_rules_hold_in_random_mix_shuffle_and_music_apps(site, who, more):
     """No kids folder for a grown-up, no adult folder for a child (who has the adult right here), nothing short, marked or an audiobook."""
     expected = sorted(BAND + more)
-    assert titles(site, who, "/api/mix") == expected and titles(site, who, "/api/queue/music?mix=1") == expected
+    assert titles(site, who, "/api/mix") == expected and titles(site, who, "/api/queue/music?mix=1") == sorted(expected + ["clip"])
     site.app.state.state.set_appkey(who, "key-" + who * 5)
 
     def rest(call, **params):
@@ -78,7 +78,16 @@ def test_a_marker_changes_nothing_by_hand(site):
 def test_a_mix_with_videos(site):
     assert titles(site, "plain", "/api/mix?kind=both") == sorted(BAND + ["clip"])
     items = site.get("/api/mix?kind=video", headers=basic("plain", "pw-plain")).json()["items"]
-    assert [(i["title"], i["page"]) for i in items] == [("clip", "/view/music/Band/One/clip.mp4")]
+    assert [(i["title"], i["page"], i["video"]) for i in items] == [("clip", "/view/music/Band/One/clip.mp4", True)]
+
+
+def test_a_folder_with_only_videos_can_be_shuffled(site):
+    (site.music / "Clips").mkdir()
+    (site.music / "Clips" / "film.mp4").write_bytes(b"\0" * 50)
+    listed = site.get("/api/queue/music/Clips", headers=basic("plain", "pw-plain")).json()
+    assert listed["items"] == [] and listed["videos"] is True                                                    # Play all plays songs
+    assert titles(site, "plain", "/api/queue/music/Clips?mix=1") == ["film"]
+    assert site.get("/api/queue/music/Kids", headers=basic("plain", "pw-plain")).json()["videos"] is False
 
 
 def test_the_shortest_song_is_a_choice_in_settings(site):
@@ -88,7 +97,7 @@ def test_the_shortest_song_is_a_choice_in_settings(site):
     choose("0")
     assert titles(site, "plain", "/api/mix") == sorted(BAND + ["click"])
     choose("61")
-    assert titles(site, "plain", "/api/mix") == ["odd"] and titles(site, "plain", "/api/queue/music?mix=1") == ["odd"]
+    assert titles(site, "plain", "/api/mix") == ["odd"] and titles(site, "plain", "/api/queue/music?mix=1") == ["clip", "odd"]
     choose("-5")
     assert titles(site, "plain", "/api/mix") == ["odd"]                                                          # junk changes nothing
 

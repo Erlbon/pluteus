@@ -541,8 +541,20 @@ html.pl-tv #sp-close { width: 56px; height: 56px; }
 .pl-play-all { margin: 8px 0; }
 .pl-mix[hidden] { display: none; }
 .pl-shell-player .pl-vol-btn[hidden], .pl-queue[hidden], .pl-playlist-tools .pl-btn[hidden] { display: none; }
-/* the queue: a list between the player strip and the page */
-.pl-queue { flex: none; max-height: 45%; overflow-y: auto; background: var(--pl-card); border-bottom: 1px solid var(--pl-line); padding: 4px 12px 8px; }
+/* the picture of a video in the queue, between the player strip and the page */
+.pl-shell-skip { flex: none; margin: 0; padding: 8px 14px; font-size: 14px; background: var(--pl-card); border-bottom: 1px solid var(--pl-line); }
+.pl-shell-skip[hidden], .pl-picture[hidden] { display: none; }
+.pl-picture { flex: none; position: relative; display: flex; max-height: 45%; background: #000; border-bottom: 1px solid var(--pl-line); }
+.pl-picture video { width: 100%; min-height: 0; aspect-ratio: auto 16 / 9; object-fit: contain; cursor: pointer; }
+.pl-picture-tools { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 8px; transition: opacity .35s; }
+.pl-picture-tools button { display: inline-flex; align-items: center; height: 40px; padding: 0 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  color: #fff; background: rgba(12, 14, 20, .72); border: 1px solid rgba(255, 255, 255, .28); border-radius: 8px; }
+html.pl-tv .pl-picture-tools button { height: 56px; }
+.pl-picture.pl-full { max-height: none; border: 0; }
+.pl-picture.pl-full.pl-idle, .pl-picture.pl-full.pl-idle video { cursor: none; }
+.pl-picture.pl-full.pl-idle .pl-picture-tools { opacity: 0; pointer-events: none; }
+/* the queue: a list between the player strip (or the picture) and the page */
+.pl-queue { flex: 0 1 auto; max-height: 45%; overflow-y: auto; background: var(--pl-card); border-bottom: 1px solid var(--pl-line); padding: 4px 12px 8px; }
 .pl-queue-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
 .pl-mix select, .pl-queue-save select, .pl-queue-save input { font: inherit; font-size: 14px; padding: 5px 8px; max-width: 100%; color: var(--pl-fg);
   border: var(--pl-field-border); border-radius: var(--pl-field-radius); background: var(--pl-field-bg); }
