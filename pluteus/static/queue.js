@@ -1,11 +1,27 @@
-/* "Play all" and "Shuffle" for a folder page shown inside the shell: asks the server for the audio files of the folder (and, as the user chose
-   in Settings, the folders below it) and hands the list to the player in the shell (window.parent.plShell), which keeps playing while you browse
-   or read. Shuffle asks for the list for a mix (a folder with a no-shuffle marker file and audiobooks are left out) and plays it in random order. */
+/* "Random mix" on the home page, and "Play all" and "Shuffle" for a folder page, shown inside the shell. Random mix asks the server for a mix
+   from all libraries. The other two ask for the audio files of the folder (and, as the user chose in Settings, the folders below it). Each hands
+   the list to the player in the shell (window.parent.plShell), which keeps playing while you browse or read. Shuffle asks for the list for a mix
+   (without what a mix never holds: pluteus/mix.py) and plays it in random order. */
 (function () {
   "use strict";
   var shell = null;
   try { shell = window.parent !== window ? window.parent.plShell : null; } catch (e) { shell = null; }
-  var main = document.querySelector("main[data-queue]");
+  var main = document.querySelector("main[data-queue]"), mix = document.getElementById("mix");
+  if (shell && mix) {
+    var start = document.getElementById("mix-play"), note = document.getElementById("mix-note");
+    mix.hidden = false;
+    start.addEventListener("click", function () {
+      start.disabled = true;
+      note.textContent = "Looking for something to play\u2026";
+      fetch(mix.dataset.url + "?kind=" + document.getElementById("mix-kind").value, { credentials: "same-origin" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          note.textContent = data.items.length ? "" : "Nothing to play was found.";
+          if (data.items.length) shell.playQueue(data.items, 0);
+        }).catch(function () { note.textContent = "The server did not answer."; })
+        .then(function () { start.disabled = false; });
+    });
+  }
   if (!shell || !main) return;
   var heading = main.querySelector("h1");
   if (!heading) return;

@@ -74,37 +74,39 @@ def is_stream_folder(path: str, entries=None, depth: int = 1) -> bool:
 
 
 @functools.lru_cache(maxsize=4096)
-def _kind_cached(path: str, mtime: float) -> str:
+def _kind_cached(path: str, mtime: float) -> tuple:
+    """See _kind."""
     try:
         with open(path, "rb") as f:
             raw = f.read(8192)
     except OSError:
-        return "radio"
+        return "radio", False
     text = raw.decode("utf-8", "replace")
     stations = radio.parse(text)
     if not stations and radio.parse_local(text):
-        return ""
-    return "tv" if radio.looks_like_tv(text, stations) else "radio"
+        return "", False
+    return "tv" if radio.looks_like_tv(text, stations) else "radio", radio.KIDS in text
 
 
-def kind_of(path: str, entry=None) -> str:
-    """'tv' or 'radio' for a station file (an HLS or transport-stream address, or the picker's own mark, means a channel), '' for a playlist
-    of files in the library, which is no station. The file is
-    read once and remembered until its time changes. `entry`: its directory entry when the caller is listing the folder anyway: the
-    time is taken from there (on Windows the listing holds it, so 5,000 stations cost no call each)."""
+def _kind(entry) -> tuple:
+    """(kind, whether the file says its station is for children). The kind is 'tv' or 'radio' (an HLS or transport-stream address, or the
+    picker's own mark, means a channel), or '' for a playlist of files in the library, which is no station. The file is
+    read once and remembered until its time changes. The time is taken from the directory entry (on Windows the listing holds it, so 5,000
+    stations cost no call each)."""
     try:
-        mtime = entry.stat(follow_symlinks=False).st_mtime if entry is not None else os.path.getmtime(path)
+        mtime = entry.stat(follow_symlinks=False).st_mtime
     except OSError:
-        return "radio"
-    return _kind_cached(path, mtime)
+        return "radio", False
+    return _kind_cached(entry.path, mtime)
 
 
-def collect(path: str) -> tuple:
+def collect(path: str, kids_marker: str = "") -> tuple:
     """(stations, countries, cut): every station file below the folder, flat. A station is a dict with name, parts (below the folder),
-    path, country (the first folder it sits in, or '') and kind. countries is the sorted list of those folder names."""
+    path, country (the first folder it sits in, or ''), kind and kids: with a `kids_marker`, whether the station is for children (its file
+    says so, or a folder it sits in holds that marker file). countries is the sorted list of those folder names."""
     found, countries = [], set()
 
-    def walk(folder: str, rel: tuple, depth: int) -> None:
+    def walk(folder: str, rel: tuple, depth: int, kids: bool) -> None:
         entries = _scan(folder)
         for e in sorted(entries, key=lambda e: e.name.lower()):
             if len(found) >= MAX_STATIONS:
@@ -112,17 +114,17 @@ def collect(path: str) -> tuple:
             if e.name.startswith("."):
                 continue
             if _is_station(e):
-                kind = kind_of(e.path, e)
+                kind, for_kids = _kind(e)
                 if not kind:
                     continue
                 country = rel[0] if rel else ""
                 if country:
                     countries.add(country)
                 found.append({"name": os.path.splitext(e.name)[0], "parts": rel + (e.name,), "path": e.path,
-                              "country": country, "kind": kind})
+                              "country": country, "kind": kind, "kids": bool(kids_marker) and (kids or for_kids)})
             elif e.is_dir(follow_symlinks=False) and depth < MAX_DEPTH:
-                walk(e.path, rel + (e.name,), depth + 1)
-    walk(path, (), 1)
+                walk(e.path, rel + (e.name,), depth + 1, kids or bool(kids_marker) and os.path.isfile(os.path.join(e.path, kids_marker)))
+    walk(path, (), 1, False)
     return found, sorted(countries, key=str.lower), len(found) >= MAX_STATIONS
 
 

@@ -259,12 +259,16 @@ def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: lis
               % "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s"
                         "<span class='pl-muted pl-live-count'>%s</span></a></li>" % (escape(ctx.urls.linked(name)), ROOT_ICON, escape(name), escape(note))
                         for name, note in linked)) if linked else ""
-    body = ("<main class='pl-main'><h1>File Library</h1>%s%s"
+    # the button works in the shell only (queue.js shows it)
+    mix = ("<p class='pl-mix' id='mix' data-url='%s' hidden><button type='button' class='pl-btn' id='mix-play'>Random mix</button> "
+           "<select id='mix-kind' aria-label='What the mix holds'><option value=''>Music</option><option value='both'>Music and videos</option>"
+           "<option value='video'>Videos</option></select> <span class='pl-muted' id='mix-note' role='status'></span></p>" % escape(ctx.urls.mix()))
+    body = ("<main class='pl-main'><h1>File Library</h1>%s%s%s"
             "<section class='pl-card pl-home-box' aria-label='Browse'><h2>Browse</h2>"
             "<ul class='pl-list pl-roots'>%s</ul></section>%s"
             "<p class='pl-muted pl-foot'><a href='%s'>OPDS feed</a> for reader apps &middot; pluteus %s</p></main>"
-            % (live, cont, items, others, escape(ctx.urls.opds()), escape(__version__)))
-    return layout("File Library", body, ctx, scripts=(ctx.urls.static("shelf.js"),) if (read_next or favourites) else ())
+            % (mix, live, cont, items, others, escape(ctx.urls.opds()), escape(__version__)))
+    return layout("File Library", body, ctx, scripts=(ctx.urls.static("queue.js"),) + ((ctx.urls.static("shelf.js"),) if (read_next or favourites) else ()))
 
 
 def linked_page(ctx: Ctx, server: str, libraries: list | None = None, problem: str = "", note: str = "") -> str:
@@ -484,9 +488,9 @@ def station_folder_page(root: str, parts: tuple, stations: list, countries: list
                    % (escape(urls.cover(root, full)), icon))
         camera = ("<button type='button' class='pl-logo-edit' data-url='%s' aria-label='Set the logo of %s' title='Set logo'>"
                   "<span class='pl-icon pl-i-camera'></span></button>" % (escape(urls.api("station-logo", root, full)), escape(st["name"]))) if editable else ""
-        tiles.append("<li class='pl-tile pl-stream' data-name='%s' data-country='%s'><a href='%s' title='%s'><span class='pl-tile-art'>%s</span>"
+        tiles.append("<li class='pl-tile pl-stream' data-name='%s' data-country='%s'%s><a href='%s' title='%s'><span class='pl-tile-art'>%s</span>"
                      "<span class='pl-tile-name'>%s</span></a>%s</li>"
-                     % (escape(st["name"].lower()), escape(st["country"]), escape(urls.view(root, full)), escape(st["name"]), art, escape(st["name"]), camera))
+                     % (escape(st["name"].lower()), escape(st["country"]), " data-kids" if st["kids"] else "", escape(urls.view(root, full)), escape(st["name"]), art, escape(st["name"]), camera))
     chips = ""
     if countries:
         chips = ("<div class='pl-chips pl-stream-chips' role='group' aria-label='Country'><button type='button' class='pl-chip pl-chip-on' data-country=''>All</button>%s</div>"
@@ -1163,7 +1167,7 @@ EXTRAS_STYLES = (("show", "Show"), ("hide", "Hide"))
 
 
 def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = False, streams: bool = False,
-                  playlist_files: bool = False) -> str:
+                  playlist_files: bool = False, shortest: int = 0) -> str:
     opts = "".join("<option value='%s'%s>%s</option>"
                    % (escape(t), " selected" if t == ctx.theme else "", escape(t)) for t in themes)
     icon_opts = "".join("<option value='%s'%s>%s</option>" % (k, " selected" if k == ctx.icons else "", escape(label))
@@ -1181,6 +1185,8 @@ def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = 
             "<label class='pl-field'><span>Live TV: when I leave the channel page</span><select name='tv_sound'>%s</select></label>"
             "<label class='pl-field'><span>Play all and Shuffle on a folder</span><select name='queue_subfolders'>"
             "<option value='yes'%s>Include the folders below it</option><option value='no'%s>Only the files in that folder</option></select></label>"
+            "<label class='pl-field'><span>Shuffle and Random mix: shortest song, in seconds (0 = songs of any length)</span>"
+            "<input type='number' name='mix_shortest' min='0' max='600' value='%d' required></label>"
             "%s"
             "<label class='pl-field'><span>Readers: a tap on the page turns it</span><select name='tap_turn'>"
             "<option value='topbottom'%s>Top: back. The rest of the page: forward</option>"
@@ -1197,7 +1203,7 @@ def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = 
                extras_opts,
                "".join("<option value='%s'%s>%s</option>" % (k, " selected" if (k == "keep") == ctx.tv_sound else "", label)
                        for k, label in (("keep", "Keep the sound playing in the player bar"), ("stop", "Stop it"))),
-               " selected" if ctx.queue_subfolders else "", "" if ctx.queue_subfolders else " selected",
+               " selected" if ctx.queue_subfolders else "", "" if ctx.queue_subfolders else " selected", shortest,
                ("<label class='pl-field'><span>Playlists as .m3u files in my upload folder</span><select name='playlist_files'>"
                 "<option value='no'%s>No</option><option value='yes'%s>Keep a copy of each in the folder Playlists</option></select></label>"
                 % ("" if playlist_files else " selected", " selected" if playlist_files else "")) if stations else "",

@@ -16,6 +16,7 @@ MAX_STATIONS = 500
 MAX_URL = 2000
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _STREAM_ATTRIBUTE = re.compile(r'pluteus-stream="([^"]{1,60})"', re.IGNORECASE)
+KIDS = 'pluteus-audience="kids"'                 # on the #EXTINF line: a station for children
 _PLS = re.compile(r"^(File|Title)(\d+)\s*=\s*(.*)$", re.IGNORECASE)
 
 

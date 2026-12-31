@@ -457,15 +457,16 @@ def roots_cell(roots: tuple) -> str:
     return escape(", ".join(roots)) if roots else "<span class='pl-error'>none</span>"
 
 
-def _flags(adult: bool, upload: bool, admin: bool, notes: bool = False) -> str:
+def _flags(adult: bool, upload: bool, admin: bool, notes: bool = False, child: bool = False) -> str:
     return ("<label class='pl-check'><input type='checkbox' name='adult'%s> May see adult folders</label>"
             "<label class='pl-check'><input type='checkbox' name='upload'%s> Personal upload folder</label>"
             "<label class='pl-check'><input type='checkbox' name='notes'%s> May write shared notes (into libraries set to notes = \"edit\")</label>"
             "<label class='pl-check'><input type='checkbox' name='admin'%s> May use this admin page</label>"
-            % (" checked" if adult else "", " checked" if upload else "", " checked" if notes else "", " checked" if admin else ""))
+            "<label class='pl-check'><input type='checkbox' name='child'%s> A child: Random mix and Shuffle also take from children's folders (<code>.kids</code>), never from adult folders</label>"
+            % (" checked" if adult else "", " checked" if upload else "", " checked" if notes else "", " checked" if admin else "", " checked" if child else ""))
 
 
-RIGHTS = (("Adult", "adult"), ("Uploads", "upload"), ("Notes", "notes"), ("Admin", "admin"))    # one table column each; add a pair for a new right
+RIGHTS = (("Adult", "adult"), ("Uploads", "upload"), ("Notes", "notes"), ("Admin", "admin"), ("Child", "child"))    # one table column each; add a pair for a new right
 
 
 def _key_form(name: str, has_key: bool) -> str:
@@ -607,14 +608,14 @@ def import_page(ctx: Ctx, name: str, rows: list, unusable: int) -> str:
     def line(r: dict) -> list:
         if r["exists"]:
             return [USER_ICON + escape(r["name"]), "", "", "<span class='pl-muted'>already a user here: left as it is</span>"]
-        rights = ", ".join(word for word, on in (("adult", r["adult"]), ("uploads", r["upload"]), ("notes", r["notes"])) if on)
+        rights = ", ".join(word for word, on in (("adult", r["adult"]), ("uploads", r["upload"]), ("notes", r["notes"]), ("child", r["child"])) if on)
         return ["<label class='pl-check'><input type='checkbox' name='user' value='%s' checked> %s</label>" % (escape(r["name"]), USER_ICON + escape(r["name"])),
                 roots_cell(r["roots"]), escape(", ".join(r["dropped"])) or "&ndash;", escape(rights) or "&ndash;"]
     table = _table(["User", "Folders here", "Left out: no folder of that name here", "Rights"], [line(r) for r in rows], "%s offers no users." % name, labels=True)
     form = ("<form class='pl-admin-form' method='post' action='/users/linked/import/save'><input type='hidden' name='name' value='%s'>%s%s</form>"
             % (escape(name), table, "<button class='pl-btn pl-btn-primary' type='submit'>Import the ticked users</button>" if any(not r["exists"] for r in rows) else ""))
     notes = ("<p class='pl-muted'>An imported user signs in here with the password the user has on %s; a password changed later on one server is not "
-             "changed on the other. Folders are matched by name. Adult, uploads and notes come along, admin never (give it on the Users page), and so "
+             "changed on the other. Folders are matched by name. Adult, uploads, notes and child come along, admin never (give it on the Users page), and so "
              "do not app keys: the user makes new ones. A name that is already a user here is left as it is.%s</p>"
              % (escape(name), " %d entr%s from %s could not be used and %s left out." % (unusable, "y" if unusable == 1 else "ies", escape(name), "is" if unusable == 1 else "are")
                 if unusable else ""))
@@ -652,7 +653,7 @@ def users_page(ctx: Ctx, users: list, root_names: list, me: str, flash: str = ""
                 "<button class='pl-btn' type='submit'>Change password</button></form>"
                 "<form class='pl-admin-form' method='post' action='/users/access'><input type='hidden' name='name' value='%s'>%s%s"
                 "<button class='pl-btn' type='submit'>Save access</button></form>%s</details>"
-                % (escape(u.name), escape(u.name), _roots_boxes(root_names, u.roots), _flags(u.adult, u.upload, u.admin, u.notes),
+                % (escape(u.name), escape(u.name), _roots_boxes(root_names, u.roots), _flags(u.adult, u.upload, u.admin, u.notes, u.child),
                    _key_form(u.name, u.name in (keys or {})) +
                    ("" if u.name == me else _post("/users/remove", {"name": u.name}, "Remove user",
                                                   "Remove %s? Their reading progress, bookmarks, lists, settings and app key are deleted, and you cannot get "

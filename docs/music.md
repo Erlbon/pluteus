@@ -5,7 +5,7 @@
 Open a song, or use the buttons above a folder:
 
 - **Play all** plays the files in the folder and the folders below it.
-- **Shuffle** plays the same files in random order.
+- **Shuffle** plays them in random order, without what a mix leaves out (below).
 
 When a file ends, the next one in the folder starts. The music continues in the player bar when you open other pages. The player shows the
 cover, title, artist, album, year, genre and track from the tags in the file.
@@ -18,10 +18,28 @@ cover, title, artist, album, year, genre and track from the tags in the file.
 
 The browser must know the type of the file. Pluteus sends files as they are and does not convert them.
 
-**Keep a folder out of Shuffle:** put an empty file with the name `.noshuffle` in it. When you select **Shuffle** in a folder above it, Pluteus leaves out this folder
-and everything below it.
-
 To play only the files in the folder itself, change **Play all and Shuffle on a folder** in **Settings**. You can hide the speed and sleep controls there too.
+
+### Random mix
+
+**Random mix** on the home page plays up to 50 files from all your libraries, picked at random. Choose **Music**, **Music and videos** or **Videos**.
+
+- Pluteus opens a few random folders and takes files from them, so a song in a small folder comes up more often than one in a big folder.
+- The player bar plays the sound of a video. Select **Picture** to open the video on its own page. Films count as videos too.
+- On a slow drive, or with little music among many other folders, a mix can have fewer than 50 files.
+- Folders of linked servers are not in a mix.
+
+### What a mix leaves out
+
+**Random mix**, **Shuffle** and the random lists of [music apps](#music-apps-subsonic) leave out:
+
+- **Folders with an empty file with the name `.noshuffle`**, and everything below them.
+- **Folders with an empty file with the name `.kids`**, and everything below them. Users marked as a child on the [admin page](users-and-access.md) do get them.
+- **Folders for adults**, for a user marked as a child.
+- **Short songs**, such as sound effects. The limit is 45 seconds. To change it, or to switch it off with 0, open **Settings**.
+- **Audiobooks** in `.m4b` files.
+
+You still see these folders and files, and you can play them yourself or with **Play all**. If you select **Shuffle** in a marked folder itself, it plays.
 
 ## Playlists
 
@@ -142,6 +160,8 @@ downloads the logos.
 A folder with mostly station files shows the logos in a grid, for radio and for [TV channels](video.md#tv-channels). It has a search box, a button for each country folder, and
 **Random**.
 
+- **Random** passes over stations for children, unless you are marked as a child or no other station shows. The station finder marks a station when the catalogue lists it
+  under "kids" or "children". To mark one yourself, add `pluteus-audience="kids"` to the `#EXTINF` line of its file, or put an empty `.kids` file in its folder.
 - **Show as an ordinary folder**, or **Show N other files too**, opens the normal list. There you can rename and delete files.
 - **Edit logos** (only in your upload folder) puts a camera button on each station. Choose a PNG, JPEG or WebP picture. It replaces the old logo.
 - The home page shows your `Radio` and `IPTV` folders in a box with the name **Live**.

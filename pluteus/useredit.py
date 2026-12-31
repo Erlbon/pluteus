@@ -129,7 +129,7 @@ def _set_key(body: list, key: str, new_line) -> list:
 
 # ---- text -> text operations ---------------------------------------------------
 def add_user_text(text: str, name: str, password_hash: str, roots=(), adult: bool = False, upload: bool = True,
-                  admin: bool = False, notes: bool = False) -> str:
+                  admin: bool = False, notes: bool = False, child: bool = False) -> str:
     lines, nl, trailing = _parse(text)
     if any(b["name"] == name for b in _user_blocks(lines)):
         raise EditError("user %r already exists" % name)
@@ -144,6 +144,8 @@ def add_user_text(text: str, name: str, password_hash: str, roots=(), adult: boo
         block.append("admin = true")
     if notes:
         block.append("notes = true")
+    if child:
+        block.append("child = true")
     return _append_block(lines, nl, block)
 
 
@@ -176,7 +178,7 @@ def set_server_user_trusted_text(text: str, name: str, trusted: bool) -> str:
     return _join(lines[:b["start"] + 1] + body + lines[b["end"]:], nl, trailing)
 
 
-def set_user_text(text: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None) -> str:
+def set_user_text(text: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None, child=None) -> str:
     lines, nl, trailing = _parse(text)
     b = _find(lines, name)
     body = lines[b["start"] + 1:b["end"]]
@@ -192,6 +194,8 @@ def set_user_text(text: str, name: str, *, password_hash=None, roots=UNSET, adul
         body = _set_key(body, "admin", "admin = true" if admin else None)
     if notes is not None:                       # off by default, so only "on" is written
         body = _set_key(body, "notes", "notes = true" if notes else None)
+    if child is not None:                       # off by default, so only "on" is written
+        body = _set_key(body, "child", "child = true" if child else None)
     return _join(lines[:b["start"] + 1] + body + lines[b["end"]:], nl, trailing)
 
 
@@ -288,10 +292,10 @@ def apply_edit(path: str, new_text: str, check) -> Config:
 
 
 def add_user(path: str, name: str, password_hash: str, roots=(), adult: bool = False, upload: bool = True,
-             admin: bool = False, notes: bool = False) -> Config:
+             admin: bool = False, notes: bool = False, child: bool = False) -> Config:
     with EDIT_LOCK:
-        new = add_user_text(read_config_text(path), name, password_hash, tuple(roots), adult, upload, admin, notes)
-        return apply_edit(path, new, lambda c: c.users.get(name) == User(name, password_hash, tuple(roots), adult, upload, admin, notes=notes))
+        new = add_user_text(read_config_text(path), name, password_hash, tuple(roots), adult, upload, admin, notes, child)
+        return apply_edit(path, new, lambda c: c.users.get(name) == User(name, password_hash, tuple(roots), adult, upload, admin, notes=notes, child=child))
 
 
 def import_users(path: str, rows: list) -> tuple:
@@ -300,9 +304,9 @@ def import_users(path: str, rows: list) -> tuple:
     with EDIT_LOCK:
         text, cfg, failed = read_config_text(path), None, []
         for r in rows:
-            user = User(r["name"], r["password_hash"], tuple(r["roots"]), r["adult"], r["upload"], notes=r["notes"])
+            user = User(r["name"], r["password_hash"], tuple(r["roots"]), r["adult"], r["upload"], notes=r["notes"], child=r["child"])
             try:
-                new = add_user_text(text, user.name, user.password_hash, user.roots, user.adult, user.upload, False, user.notes)
+                new = add_user_text(text, user.name, user.password_hash, user.roots, user.adult, user.upload, False, user.notes, user.child)
                 got = validate(new, path)
                 if got.users.get(user.name) != user:
                     raise EditError("internal check failed: the edit did not produce the expected user")
@@ -315,7 +319,7 @@ def import_users(path: str, rows: list) -> tuple:
         return cfg, failed
 
 
-def set_user(path: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None) -> Config:
+def set_user(path: str, name: str, *, password_hash=None, roots=UNSET, adult=None, upload=None, admin=None, notes=None, child=None) -> Config:
     with EDIT_LOCK:
         text = read_config_text(path)
         before = validate(text).users.get(name)
@@ -326,11 +330,12 @@ def set_user(path: str, name: str, *, password_hash=None, roots=UNSET, adult=Non
         want_upload = before.upload if upload is None else upload
         want_admin = before.admin if admin is None else admin
         want_notes = before.notes if notes is None else notes
+        want_child = before.child if child is None else child
         want_hash = before.password_hash if password_hash is None else password_hash
-        new = set_user_text(text, name, password_hash=password_hash, roots=roots, adult=adult, upload=upload, admin=admin, notes=notes)
+        new = set_user_text(text, name, password_hash=password_hash, roots=roots, adult=adult, upload=upload, admin=admin, notes=notes, child=child)
         return apply_edit(path, new, lambda c: name in c.users and c.users[name].roots == want_roots
                           and c.users[name].adult == want_adult and c.users[name].upload == want_upload
-                          and c.users[name].admin == want_admin and c.users[name].notes == want_notes
+                          and c.users[name].admin == want_admin and c.users[name].notes == want_notes and c.users[name].child == want_child
                           and c.users[name].password_hash == want_hash)
 
 

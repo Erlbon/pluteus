@@ -532,4 +532,4 @@ class Library:
     def is_hidden_name(self, name: str) -> bool:
         """Names pluteus would hide or treat as a marker: a new file or folder must never get one."""
         cfg = self.cfg
-        return self._excluded(name) or name.lower() in (cfg.adult_marker.lower(), cfg.private_marker.lower(), cfg.hidden_marker.lower())
+        return self._excluded(name) or name.lower() in (cfg.adult_marker.lower(), cfg.private_marker.lower(), cfg.hidden_marker.lower(), cfg.kids_marker.lower())

@@ -254,7 +254,8 @@
         body: JSON.stringify({ kind: "tv", sub: $("sub").value.trim(), by_country: $("bycountry").checked, overwrite: $("overwrite").checked,
                                stations: part.map(function (p) {
                                  var s = p.s;
-                                 return { name: p.name, url: s.url, id: s.id, group: categoryNames[s.cats[0]] || "", country: countries[s.country] || s.country, logo: s.logo };
+                                 return { name: p.name, url: s.url, id: s.id, group: categoryNames[s.cats[0]] || "", country: countries[s.country] || s.country, logo: s.logo,
+                                          audience: s.cats.some(function (c) { return c.toLowerCase() === "kids"; }) ? "kids" : "" };
                                }) })
       }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
         .then(function (res) {

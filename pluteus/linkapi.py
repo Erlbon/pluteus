@@ -18,7 +18,7 @@ owner opens by hand (/link/v1/users).
   GET /link/v1/thumb/{library}/{path}?w=    a book's cover as a small JPEG (only when this server has thumbnails on)
   GET|PUT /link/v1/progress/{library}/{path}  the named reader's place ({locator, percent, updated}); PUT {locator, percent, updated} keeps it
                                             unless this server holds one that is as new. Refused (403 `no-reader`) when the call names nobody.
-  GET /link/v1/users                        {users: [{name, password_hash, roots, adult, upload, notes}]}: for the other server's one-off import of
+  GET /link/v1/users                        {users: [{name, password_hash, roots, adult, upload, notes, child}]}: for the other server's one-off import of
                                             users. Only a trusted link, and only for ten minutes after an administrator here opened a copy for it
                                             (403 `not-trusted`, `no-copy`). Never admin, never `anonymous_user`.
   POST /link/v1/accept                     {"code": ...} -> {"key": ...}: the one door that needs no key (see accept below)
@@ -189,14 +189,14 @@ def link_routes(*, cfg, lib, meta, state, server_users, users, answer, make_thum
         return JSONResponse(await run_in_threadpool(state.get_progress, user.name, root, path) or {}, headers=NO_STORE)
 
     async def copy_users(request: Request, server, user):
-        """This server's users, for the other server's one-off import (cards 97, 101A-104A): name, password hash, libraries, adult, upload and notes.
+        """This server's users, for the other server's one-off import (cards 97, 101A-104A): name, password hash, libraries, adult, upload, notes and child.
         Admin is never sent (103B) and neither is the shared login without a password. Only a trusted link, and only while the owner has opened a
         copy for this server user (state.allow_link_copy: ten minutes): the hashes are what a thief with a key would most like to have."""
         if not server.trusted:
             return refused("not-trusted", "this link is not marked as one of this server's own")
         if not await run_in_threadpool(state.link_copy_open, server.name):
             return refused("no-copy", "an administrator of this server has not opened a copy of its users for this link")
-        rows = [{"name": u.name, "password_hash": u.password_hash, "roots": list(u.roots), "adult": u.adult, "upload": u.upload, "notes": u.notes}
+        rows = [{"name": u.name, "password_hash": u.password_hash, "roots": list(u.roots), "adult": u.adult, "upload": u.upload, "notes": u.notes, "child": u.child}
                 for u in users().values() if u.name != cfg.anonymous_user]
         log.info("the users of this server were copied over the link of server user %r (%d users)", server.name[:40], len(rows))
         return JSONResponse({"users": rows}, headers=NO_STORE)

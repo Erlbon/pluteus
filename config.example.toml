@@ -133,6 +133,9 @@ private_marker = ".private"
 # WARNING: This does not protect a folder. Users of the library can still open it with its address. Use .private to protect it.
 hidden_marker = ".hidden"
 
+# Left out of Random mix, Shuffle and the random lists of music apps, except for users with child = true. It hides nothing.
+kids_marker = ".kids"
+
 # LIBRARIES. Each [[roots]] is one folder that Pluteus shows. The name can have letters, digits, - and _.
 # Pluteus only reads these folders, unless you set notes = "edit".
 [[roots]]
@@ -164,6 +167,7 @@ roots = ["books"]           # only these libraries
 # upload = false            # no upload folder for this user
 # notes = true              # can write shared notes in libraries with notes = "edit"
 # admin = true              # can use the admin page, and sees all private folders
+# child = true              # Random mix and Shuffle also take from folders with the .kids marker, never from adult folders
 
 # SERVER USERS. A server user is another Pluteus server that can read this one (linked libraries, not finished yet). It has no password and cannot
 # sign in. Add and remove server users on the Users tab of the admin page. To change the rights of one, change them here (the trusted mark can also be changed there).

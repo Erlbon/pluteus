@@ -53,6 +53,22 @@ def test_only_folders_made_mostly_of_station_files_count(tmp_path):
     assert [s["name"] for s in stations] == ["NRK"] and countries == ["Norway"] and not cut and stations[0]["kind"] == "radio"
 
 
+def test_random_can_pass_over_the_stations_for_children(up):
+    me, app, folder = up
+    post(me, {"kind": "radio", "stations": [{"name": "Fairy FM", "url": "https://example.org/f", "audience": "kids"},
+                                            {"name": "News", "url": "https://example.org/n", "audience": '"><script>'}]})
+    mine = folder / "alice" / "Radio"
+    assert '#EXTINF:-1 pluteus-audience="kids",Fairy FM\n' in (mine / "Fairy FM.m3u").read_text(encoding="utf-8")
+    assert "#EXTINF:-1,News\n" in (mine / "News.m3u").read_text(encoding="utf-8")
+    (mine / "Small").mkdir()
+    (mine / "Small" / "Lullabies.m3u").write_text("#EXTM3U\nhttps://example.org/l\n", encoding="utf-8")
+    (mine / "Small" / ".kids").write_text("")
+    html = me.get("/browse/uploads/Radio", headers=HTML).text
+    marked = {line.split("data-name='")[1].split("'")[0] for line in html.split("<li ") if " data-kids>" in line}
+    assert marked == {"fairy fm", "lullabies"}
+    assert not any(s["kids"] for s in streams.collect(str(mine))[0])                             # for a child there is no such mark
+
+
 # ---- Edit logos: a picture sent for one station file is checked, re-made and saved beside it ----------------------------------------
 def _send(me, path, body, kind="image/png"):
     from test_uploads import ORIGIN

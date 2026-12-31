@@ -135,7 +135,7 @@
     fetch(page.save, {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "radio", sub: $("sub").value.trim(), overwrite: $("overwrite").checked,
-                             stations: list.map(function (s) { return { name: s.name, url: s.url, logo: s.logo }; }) })
+                             stations: list.map(function (s) { return { name: s.name, url: s.url, logo: s.logo, audience: /(^|,)\s*(kids|children)\s*(,|$)/i.test(s.tags) ? "kids" : "" }; }) })
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
       .then(function (res) {
         if (!res.ok) { log(res.body.error || "Not saved.", true); return; }

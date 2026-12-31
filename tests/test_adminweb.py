@@ -251,6 +251,10 @@ def test_password_and_access_changes(admin):
     assert read_users(path)["alice"].notes and "May write shared notes" in client.get("/users", headers=BOSS).text
     client.post("/users/access", content="name=alice&root=comics&upload=on", headers={**BOSS, **FORM})
     assert not read_users(path)["alice"].notes                                                                  # unticked: the line goes again
+    client.post("/users/access", content="name=alice&root=comics&child=on", headers={**BOSS, **FORM})
+    assert read_users(path)["alice"].child and "name='child' checked" in client.get("/users", headers=BOSS).text
+    client.post("/users/password", content="name=alice&password=brand-new-pass-2&again=brand-new-pass-2", headers={**BOSS, **FORM})
+    assert read_users(path)["alice"].child
 
 
 def test_the_last_admin_cannot_be_removed_or_demoted_and_you_cannot_remove_yourself(admin):

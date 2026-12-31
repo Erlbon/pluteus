@@ -50,7 +50,7 @@ def _row(r) -> dict | None:
     if not isinstance(r, dict):
         return None
     name, stored, roots = r.get("name"), r.get("password_hash"), r.get("roots")
-    flags = [r.get(k) for k in ("adult", "upload", "notes")]
+    flags = [r.get("adult"), r.get("upload"), r.get("notes"), r.get("child", False)]          # an older server does not send "child"
     if not (isinstance(name, str) and 0 < len(name) <= MAX_NAME and ":" not in name and name.isprintable() and name == name.strip()):
         return None
     if not (isinstance(stored, str) and _scrypt_ok(stored)):
@@ -59,7 +59,7 @@ def _row(r) -> dict | None:
         return None
     if not all(isinstance(f, bool) for f in flags):
         return None
-    return {"name": name, "password_hash": stored, "roots": tuple(roots), "adult": flags[0], "upload": flags[1], "notes": flags[2]}
+    return {"name": name, "password_hash": stored, "roots": tuple(roots), "adult": flags[0], "upload": flags[1], "notes": flags[2], "child": flags[3]}
 
 
 def fetch(name: str, address: str, key: str) -> tuple:

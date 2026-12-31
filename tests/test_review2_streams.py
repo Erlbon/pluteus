@@ -306,7 +306,7 @@ def test_a_changed_station_file_is_read_again(tmp_path):
     assert streams.collect(str(tmp_path))[0][0]["kind"] == "radio"
     station(path, "https://example.org/tv/index.m3u8")
     os.utime(path, (time.time() + 5, time.time() + 5))
-    assert streams.collect(str(tmp_path))[0][0]["kind"] == "tv" and streams.kind_of(str(path)) == "tv"
+    assert streams.collect(str(tmp_path))[0][0]["kind"] == "tv"
 
 
 # ---- card 49: one odd file name does not break a WebDAV listing or an OPDS feed -----------------------------------------------
