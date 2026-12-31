@@ -1614,8 +1614,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     @guarded("web")
     async def queue(request: Request, user):
         """Every audio file of a folder and (unless the user switched it off in Settings) the folders below it, in play order, for the player
-        in the shell. With ?mix=1 (the Shuffle button) the list is for a random order and leaves out what a mix never includes (mix.py). A marker
-        file counts in the folders below the one you pressed Shuffle in."""
+        in the shell. `videos`: there are videos too, which only Shuffle plays. With ?mix=1 (the Shuffle button) the list is for a random order,
+        with the videos, and leaves out what a mix never includes (mix.py). A marker file counts in the folders below the one you pressed Shuffle in."""
         root = request.path_params["root"]
         parts = _parts(request.path_params.get("path", ""))
         shuffled = request.query_params.get("mix") == "1"
@@ -1630,7 +1630,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             return about_url(user, root, here, has_note)
 
         def build():
-            found, visited = [], [0]
+            found, visited, videos = [], [0], [False]
 
             def walk(here: tuple, depth: int):
                 if depth > max_depth or visited[0] >= 600 or len(found) >= 2000:
@@ -1643,12 +1643,13 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                 # second listing of every album folder doubled the time "Play all" took)
                 has_note[here] = (any(not e.is_dir and e.name.lower() in NOTE_TOP for e in entries)
                                   or (root != UPLOADS_ROOT and lib.uploads_enabled(user) and notes.has_overlay(lib, user, root, here)))
-                songs = (mix.songs_of(lib, meta, entries, mix.shortest(prefs)) if shuffled
+                songs = (mix.songs_of(lib, meta, entries, mix.shortest(prefs), ("audio", "video")) if shuffled
                          else [e for e in entries if not e.is_dir and kinds.kind_of(e.name) == "audio"])
+                videos[0] = videos[0] or any(not e.is_dir and kinds.kind_of(e.name) == "video" for e in entries)
                 for e in songs:
                     if len(found) < 2000:
                         item = playlists.track(lib, urls, root, e.parts)
-                        about = about_for(here)
+                        about = "" if "video" in item else about_for(here)
                         if about:                                  # the player bar's link: the note about the artist, album or author
                             item["page"], item["linkText"] = about, "About"
                         found.append(item)
@@ -1656,9 +1657,9 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                     if e.is_dir:
                         walk(e.parts, depth + 1)
             walk(parts, 0)
-            return found, len(found) >= 2000 or visited[0] >= 600
-        found, truncated = await run_in_threadpool(build)
-        return JSONResponse({"items": found, "truncated": truncated})
+            return found, len(found) >= 2000 or visited[0] >= 600, videos[0]
+        found, truncated, videos = await run_in_threadpool(build)
+        return JSONResponse({"items": found, "truncated": truncated, "videos": videos})
 
     @guarded("api")
     async def random_mix(request: Request, user):

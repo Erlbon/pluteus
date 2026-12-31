@@ -115,8 +115,8 @@ for the new quota, after or next to the relay.
   (for example 50). There is no index, so it is approximate: random folders, then random files inside them (the way the Subsonic "random
   songs" call already works), a handful of directory listings, capped. The existing queue list for a folder (`/api/queue/...`) learns to include
   video files when asked.
-- **State:** the pick, the rules below and the button on the home page are built, not released yet. The picture panel, and videos in Shuffle on a folder page,
-  are still to do: until then the player bar plays the sound of a video and links to its picture. The count is fixed at 50.
+- **State:** all of it is built, not released yet: the pick, the rules below, the button on the home page, the picture panel, and videos in Shuffle on a
+  folder page. The count is fixed at 50.
 - **Shuffle:** a button beside "Play all" on a folder page; the list is shuffled in the browser. **Done in 0.9.8** (with the subfolder switch in Settings, the `noshuffle` marker file in the three spellings, and `.m4b` left out).
 - **The shell's player already uses a video element** (since the TV sound), so it can show a picture: when the current item is a video, a panel
   opens under the bar with the picture and the site below shifts down; a "sound only" toggle hides the picture, a full-screen button takes the

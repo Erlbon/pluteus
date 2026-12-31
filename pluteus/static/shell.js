@@ -6,7 +6,7 @@
   var frame = document.getElementById("shell-frame"), strip = document.getElementById("sp");
   if (!frame || !strip) return;
   var root = document.documentElement;
-  /* one media element for everything; a (never shown) video element, so it can also play the sound of a TV channel */
+  /* one media element for everything: songs, the sound of a TV channel, and videos, whose picture shows in the panel under the bar */
   var audio = document.createElement("video"), queue = [], index = -1, failures = 0, hls = null, hlsToken = 0, hlsLoading = null, ts = null, mpegtsLoading = null;
   audio.preload = "auto";
   audio.playsInline = true;
@@ -24,6 +24,9 @@
   }
   if (wide) { if (wide.addEventListener) wide.addEventListener("change", place); else if (wide.addListener) wide.addListener(place); }
   place();
+  var view = el("sv"), soundBtn = el("sv-sound"), skipEl = el("sp-skip"), skipTimer = null, soundOnly = false;
+  try { soundOnly = localStorage.getItem("pluteus-sound-only") === "1"; } catch (e) { /* storage blocked */ }
+  view.insertBefore(audio, view.firstChild);
   var playBtn = el("sp-play"), titleEl = el("sp-title"), posEl = el("sp-pos"), barEl = el("sp-bar"), linkEl = el("sp-link"), logoEl = el("sp-logo");
 
   /* ---- the player ---- */
@@ -42,7 +45,35 @@
     });
   }
   function playingNow() { return !audio.paused && !audio.ended && !audio.error; }
+  /* the picture of a video: shown under the bar, or with "Sound only" a link in the bar brings it back */
+  var modes = window.plScreenModes(view, audio, { active: playingNow });
+  function drawPicture() {
+    var video = !!(queue[index] && queue[index].video), picture = video && !(audio.readyState > 0 && !audio.videoWidth);     // some files give only sound here
+    view.hidden = !picture || soundOnly;
+    if (view.hidden && modes.mode()) modes.toggle();
+    if (video) linkEl.hidden = !picture || !soundOnly;
+  }
+  function setSoundOnly(on) {
+    soundOnly = on;
+    try { localStorage.setItem("pluteus-sound-only", on ? "1" : "0"); } catch (e) { /* storage blocked */ }
+    drawPicture();
+    (on ? linkEl : soundBtn).focus();
+  }
+  soundBtn.addEventListener("click", function () { setSoundOnly(true); });
+  linkEl.addEventListener("click", function (e) {
+    if (queue[index] && queue[index].video) { e.preventDefault(); setSoundOnly(false); }
+  });
+  audio.addEventListener("loadedmetadata", drawPicture);
+  audio.addEventListener("click", function () { if (!modes.tapWokeControls()) playBtn.click(); });
+  audio.addEventListener("dblclick", function () { modes.toggle(); });
+  function skipped(item) {
+    skipEl.textContent = "Skipped \u201c" + item.title + "\u201d: this browser cannot play it.";
+    skipEl.hidden = false;
+    clearTimeout(skipTimer);
+    skipTimer = setTimeout(function () { skipEl.hidden = true; }, 6000);
+  }
   function paint() {
+    drawPicture();
     var playing = playingNow();
     icon(playBtn, playing ? "pause" : "play");
     playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
@@ -63,6 +94,7 @@
     if (item.logo) logoEl.src = item.logo;
     linkEl.hidden = !item.page;                           // a TV channel or a radio station: a link back to its page
     if (item.page) { linkEl.href = item.page; linkEl.textContent = item.linkText || "Picture"; }
+    drawPicture();
     barEl.style.width = "0";
     if ("mediaSession" in navigator && typeof MediaMetadata !== "undefined") {
       try {
@@ -193,6 +225,7 @@
       item.viaRelay = true; show(); load(item); paint(); return;
     }
     if (live()) { titleEl.textContent = queue[index].title + " – the stream did not start"; paint(); return; }
+    skipped(item);
     if (++failures > 5) { paint(); return; }
     if (index + 1 < queue.length) go(index + 1);
   });

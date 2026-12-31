@@ -6,6 +6,7 @@ import socket
 import subprocess
 import threading
 import time
+import wave
 
 import pytest
 
@@ -31,6 +32,11 @@ def site(tmp_path):
         subprocess.run([FFMPEG, "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=25:duration=3",
                         "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
                         "-shortest", "-movflags", "+faststart", str(folder / (name + ".mp4"))], check=True)
+    (tmp_path / "lib" / "music").mkdir()
+    with wave.open(str(tmp_path / "lib" / "music" / "song.wav"), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(1), w.setframerate(8000)
+        w.writeframes(b"\x80" * (8000 * 60))
+    (tmp_path / "lib" / "music" / "broken.mkv").write_bytes(b"\x00" * 500)
     cfg = parse_config({"roots": [{"name": "lib", "path": str(tmp_path / "lib")}],
                         "users": [{"name": "alice", "password_hash": hash_password("pw-alice", **FAST), "roots": ["*"]}]})
     _, app = make(cfg, tmp_path)
@@ -123,3 +129,35 @@ def test_the_next_and_previous_buttons_keep_playing_too(frame_of):
     assert playing(frame, "b.mp4"), "the Next button did not play b"
     frame.evaluate("() => document.getElementById('prev-song').click()")    # right after the start: goes back a file
     assert playing(frame, "a.mp4"), "the Previous button did not play a"
+
+
+def test_the_picture_of_a_video_in_the_queue_shows_under_the_bar(frame_of):
+    """Full screen lasts from video to video and ends at a song, which has no picture; "Sound only" hides the picture and the sound goes on."""
+    frame = frame_of("/view/lib/videos/a.mp4")
+    page = frame.page
+    page.evaluate("""async () => {
+        const items = (await fetch("/api/queue/lib?mix=1").then(r => r.json())).items, by = t => items.find(i => i.title === t);
+        plShell.playQueue(["a", "broken", "b", "song", "c"].map(by), 0);
+    }""")
+
+    def plays(title, picture, full):
+        page.wait_for_function("""([title, picture, full]) => {
+            const m = document.querySelector("#sv video"), panel = document.getElementById("sv");
+            return document.getElementById("sp-title").textContent.startsWith(title + " ") && !m.paused && m.currentTime > 0.2
+                && (panel.offsetHeight > 0 && m.videoWidth > 0) === picture && (document.fullscreenElement === panel) === full;
+        }""", arg=[title, picture, full], timeout=12000)
+    plays("a", True, False)
+    assert page.evaluate("() => document.getElementById('sv').offsetHeight <= innerHeight * 0.45 + 1")
+    page.click("#fs")
+    plays("a", True, True)
+    plays("b", True, True)                                                 # by itself, past a file that no browser plays
+    assert "broken" in page.text_content("#sp-skip")
+    plays("song", False, False)
+    page.click("#sp-next")
+    plays("c", True, False)
+    page.click("#sv-sound")
+    plays("c", False, False)
+    address = frame.url
+    page.click("#sp-link")                                                 # "Picture" in the bar
+    plays("c", True, False)
+    assert frame.url == address

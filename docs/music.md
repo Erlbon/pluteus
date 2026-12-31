@@ -5,7 +5,7 @@
 Open a song, or use the buttons above a folder:
 
 - **Play all** plays the files in the folder and the folders below it.
-- **Shuffle** plays them in random order, without what a mix leaves out (below).
+- **Shuffle** plays them in random order, with the videos, and without what a mix leaves out (below). A film is a video too.
 
 When a file ends, the next one in the folder starts. The music continues in the player bar when you open other pages. The player shows the
 cover, title, artist, album, year, genre and track from the tags in the file.
@@ -25,9 +25,18 @@ To play only the files in the folder itself, change **Play all and Shuffle on a 
 **Random mix** on the home page plays up to 50 files from all your libraries, picked at random. Choose **Music**, **Music and videos** or **Videos**.
 
 - Pluteus opens a few random folders and takes files from them, so a song in a small folder comes up more often than one in a big folder.
-- The player bar plays the sound of a video. Select **Picture** to open the video on its own page. Films count as videos too.
+- Films count as videos too. To keep them out, put an empty `.noshuffle` file in their folder.
 - On a slow drive, or with little music among many other folders, a mix can have fewer than 50 files.
 - Folders of linked servers are not in a mix.
+
+### Videos in the player bar
+
+The picture of a video shows under the player bar while you browse. It closes when a song starts, and opens again at the next video.
+
+- **Play and pause:** click the picture. A double click fills the screen, and so does the button on the picture.
+- **Sound only** hides the picture, and the sound goes on. Select **Picture** in the bar to get it back. The browser remembers your choice. The video is still sent in full.
+- Subtitles and your place in the video are only on its own page.
+- A file that the browser cannot play, such as some MKV files, is skipped, and a line under the bar says so.
 
 ### What a mix leaves out
 

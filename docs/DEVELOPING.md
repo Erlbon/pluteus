@@ -261,6 +261,11 @@ library and path.
 - The `.m3u` copies carry the line `#PLUTEUS-PLAYLIST`. Only files with that line are replaced or deleted. Their relative addresses go through the
   libraries as in WebDAV (`../../music/...`), so they do not show where a library is on the disk.
 
+### The picture under the player bar
+
+The shell plays everything with one media element, which sits in the panel `#sv` (`shell.js`). An item with `video` shows the panel. Full screen is `plScreenModes`
+in `player-common.js`, shared with the movie player.
+
 ### Random mix
 
 `mix.py` holds what a mix leaves out, and the pick. There is no index, so a pick goes down from the top of a library, one random folder at a time.

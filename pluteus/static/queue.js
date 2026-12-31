@@ -31,7 +31,7 @@
     return b;
   }
   var button = make("Play all"), shuffle = make("Shuffle");
-  shuffle.style.marginLeft = "8px";
+  button.style.marginRight = "8px";
   heading.insertAdjacentElement("afterend", shuffle);
   heading.insertAdjacentElement("afterend", button);
   var items = null;
@@ -39,10 +39,9 @@
     .then(function (r) { return r.ok ? r.json() : { items: [] }; })
     .then(function (data) {
       items = (data && data.items) || [];
-      if (!items.length) return;
+      shuffle.hidden = !items.length && !data.videos;
       button.textContent = "Play all (" + items.length + (data.truncated ? "+" : "") + ")";
-      button.hidden = false;
-      shuffle.hidden = false;
+      button.hidden = !items.length;
     }).catch(function () { /* no buttons */ });
   button.addEventListener("click", function () { if (items && items.length) shell.playQueue(items, 0); });
   shuffle.addEventListener("click", function () {
