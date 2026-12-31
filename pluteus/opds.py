@@ -30,17 +30,20 @@ def _iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
+def writable(name: str) -> bool:
+    """Whether a name can be written into an address (see linkable)."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def linkable(entries: list) -> list:
     """The entries whose name can be written into an address. A file name that is not valid Unicode (a Latin-1 name on a Linux disk,
     which Python hands over with lone surrogates) cannot: percent-encoding it raises, and no address made from it would lead back to
     the file, since a request path is read as UTF-8. Such an entry is left out of a feed or a WebDAV listing instead of failing all of
     it. (A control character in a name is no problem for an address: it is percent-encoded; safetext.clean handles the display text.)"""
-    def writable(name: str) -> bool:
-        try:
-            name.encode("utf-8")
-        except UnicodeEncodeError:
-            return False
-        return True
     return [e for e in entries if writable(e.name)]
 
 

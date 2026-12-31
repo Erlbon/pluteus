@@ -224,7 +224,9 @@ def _run_server(cfg, config_path, on_admin=None) -> int:
         handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
         logging.getLogger("pluteus.access").addHandler(handler)
         logging.getLogger("pluteus.access").setLevel(logging.INFO)
-        uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False)
+        # a music app names every song of a playlist in the address of one call: about 150 characters each, and the standard limit is 16 KB
+        limits = {"h11_max_incomplete_event_size": 256 * 1024} if cfg.subsonic else {}
+        uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False, **limits)
     finally:
         if admin:
             admin.stop()

@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS bookmarks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL,
     position REAL NOT NULL, note TEXT NOT NULL, created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS bookmarks_file ON bookmarks (username, root, path);
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, name TEXT NOT NULL, comment TEXT NOT NULL, items TEXT NOT NULL,
+    created REAL NOT NULL, changed REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS playlists_user ON playlists (username);
 CREATE TABLE IF NOT EXISTS kosync (
     username TEXT NOT NULL, document TEXT NOT NULL, progress TEXT NOT NULL, percentage REAL NOT NULL,
     device TEXT NOT NULL, device_id TEXT NOT NULL, timestamp REAL NOT NULL, PRIMARY KEY (username, document));
@@ -294,11 +298,11 @@ class StateDB:
     # Every table that holds rows per user name. A name that leaves the configuration takes all of them with it, so a new
     # user who is later given the same name starts empty (purge_user). A new per-user table must be added here.
     USER_TABLES = ("sessions", "devices", "appkeys", "streams", "playqueue", "progress", "dismissed", "prefs", "shelves",
-                   "bookmarks", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen", "linkedprogress", "linkedsent")
+                   "bookmarks", "playlists", "kosync", "kobo_books", "kobo_sent", "kobo_state", "linkedseen", "linkedprogress", "linkedsent")
 
     def purge_user(self, username: str) -> int:
         """Delete everything kept for one user name: sessions and known devices, the app key, stored stream logins, the
-        saved play queue, reading progress and dismissed rows, preferences, shelves, bookmarks, KOReader sync and Kobo sync. Called
+        saved play queue, reading progress and dismissed rows, preferences, shelves, bookmarks, playlists, KOReader sync and Kobo sync. Called
         when the name disappears from the configuration (reload.py, the admin page). Returns the number of rows removed."""
         removed = 0
         with self._lock, self._db:
@@ -584,6 +588,55 @@ class StateDB:
             for p, shelf in rows:
                 out.setdefault(p, []).append(shelf)
         return out
+
+    # ---- playlists: a name and the songs in order. The songs are paths, checked by the library each time a list is shown ----------
+    MAX_PLAYLISTS = 200                      # per user
+    MAX_PLAYLIST_ITEMS = 2000
+
+    @staticmethod
+    def _playlist(row) -> dict:
+        return {"id": row[0], "name": row[1], "comment": row[2], "items": [(root, tuple(path.split("/"))) for root, path in json.loads(row[3])],
+                "created": row[4], "changed": row[5]}
+
+    @classmethod
+    def _playlist_items(cls, items) -> str:
+        return json.dumps([[root, "/".join(parts)] for root, parts in items][:cls.MAX_PLAYLIST_ITEMS])      # ASCII: also holds a name that is not valid Unicode
+
+    def playlists(self, username: str) -> list:
+        """The user's playlists by name: [{"id", "name", "comment", "items": [(root, parts), ...], "created", "changed"}]."""
+        rows = self._all("SELECT id, name, comment, items, created, changed FROM playlists WHERE username=? ORDER BY name COLLATE NOCASE, id", (username,))
+        return [self._playlist(r) for r in rows]
+
+    def playlist(self, username: str, ident: int):
+        """One playlist of this user, or None (also for a list of somebody else)."""
+        row = self._one("SELECT id, name, comment, items, created, changed FROM playlists WHERE username=? AND id=?", (username, ident))
+        return self._playlist(row) if row else None
+
+    def playlist_create(self, username: str, name: str, items, now=None):
+        """The number of the new playlist, or None when the user has as many as they may have."""
+        now = time.time() if now is None else now
+        with self._lock, self._db:
+            if self._db.execute("SELECT COUNT(*) FROM playlists WHERE username=?", (username,)).fetchone()[0] >= self.MAX_PLAYLISTS:
+                return None
+            return self._db.execute("INSERT INTO playlists (username, name, comment, items, created, changed) VALUES (?,?,'',?,?,?)",
+                                    (username, name, self._playlist_items(items), now, now)).lastrowid
+
+    def playlist_change(self, username: str, ident: int, fn, now=None) -> bool:
+        """Read, change and write one playlist as one step, so an app and a web page that change it at once do not drop each other's change.
+        `fn(playlist)` changes its "name", "comment" or "items" in place; it must be quick and must not call back into this object (the lock
+        is held). What it raises leaves the list as it was. False when the user has no such list."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT id, name, comment, items, created, changed FROM playlists WHERE username=? AND id=?", (username, ident)).fetchone()
+            if row is None:
+                return False
+            playlist = self._playlist(row)
+            fn(playlist)
+            self._db.execute("UPDATE playlists SET name=?, comment=?, items=?, changed=? WHERE id=?",
+                             (playlist["name"], playlist["comment"], self._playlist_items(playlist["items"]), time.time() if now is None else now, ident))
+        return True
+
+    def playlist_delete(self, username: str, ident: int) -> bool:
+        return self._write("DELETE FROM playlists WHERE username=? AND id=?", (username, ident)) > 0
 
     # ---- bookmarks in audio and video files -------------------------------------------------------------------------------------
     MAX_BOOKMARKS = 200

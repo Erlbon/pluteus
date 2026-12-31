@@ -480,6 +480,16 @@ class Library:
         return FileInfo(path, name, MIME_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream",
                         st.st_size, clamp_time(st.st_mtime))
 
+    def file_infos(self, user: User, items) -> list:
+        """file_info (of any type) for many (root, parts) at once, None for each that this user cannot open now."""
+        def one(item):
+            try:
+                return self.file_info(user, item[0], item[1], True)
+            except (NotFound, PathError, OSError):
+                return None
+        items = list(items)
+        return [one(i) for i in items] if len(items) < 8 else list(_PROBES.map(one, items))
+
     def out_of_reach(self, user: User, root_name: str, parts) -> bool:
         """Whether the storage gives no answer about this path now (a drive that is away, a share that dropped out), so that "not found" does
         not mean deleted. A library without anything in it counts too: a drive that is not mounted leaves an empty folder in Docker."""

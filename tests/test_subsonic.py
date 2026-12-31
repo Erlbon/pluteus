@@ -228,7 +228,7 @@ def test_bad_ids_and_paths_are_not_found_not_errors(lib):
 
 def test_empty_answers_and_unknown_calls(lib):
     c = make(lib)
-    assert body(call(c, "getPlaylists"))["playlists"] == {}
+    assert body(call(c, "getGenres"))["genres"] == {}
     assert body(call(c, "scrobble", id="x"))["status"] == "ok"
     assert body(call(c, "getOpenSubsonicExtensions"))["openSubsonicExtensions"][0]["name"] == "apiKeyAuthentication"
     assert body(call(c, "jukeboxControl"))["error"]["code"] == 0

@@ -81,11 +81,15 @@ def _kind_cached(path: str, mtime: float) -> str:
     except OSError:
         return "radio"
     text = raw.decode("utf-8", "replace")
-    return "tv" if radio.looks_like_tv(text, radio.parse(text)) else "radio"
+    stations = radio.parse(text)
+    if not stations and radio.parse_local(text):
+        return ""
+    return "tv" if radio.looks_like_tv(text, stations) else "radio"
 
 
 def kind_of(path: str, entry=None) -> str:
-    """'tv' or 'radio' for a station file (an HLS or transport-stream address, or the picker's own mark, means a channel). The file is
+    """'tv' or 'radio' for a station file (an HLS or transport-stream address, or the picker's own mark, means a channel), '' for a playlist
+    of files in the library, which is no station. The file is
     read once and remembered until its time changes. `entry`: its directory entry when the caller is listing the folder anyway: the
     time is taken from there (on Windows the listing holds it, so 5,000 stations cost no call each)."""
     try:
@@ -108,11 +112,14 @@ def collect(path: str) -> tuple:
             if e.name.startswith("."):
                 continue
             if _is_station(e):
+                kind = kind_of(e.path, e)
+                if not kind:
+                    continue
                 country = rel[0] if rel else ""
                 if country:
                     countries.add(country)
                 found.append({"name": os.path.splitext(e.name)[0], "parts": rel + (e.name,), "path": e.path,
-                              "country": country, "kind": kind_of(e.path, e)})
+                              "country": country, "kind": kind})
             elif e.is_dir(follow_symlinks=False) and depth < MAX_DEPTH:
                 walk(e.path, rel + (e.name,), depth + 1)
     walk(path, (), 1)

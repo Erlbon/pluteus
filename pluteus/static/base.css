@@ -539,6 +539,21 @@ html.pl-tv #sp-close { width: 56px; height: 56px; }
 .pl-shell-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
 .pl-shell-prog i { display: block; height: 2px; width: 0; background: var(--pl-accent); }
 .pl-play-all { margin: 8px 0; }
+.pl-shell-player .pl-vol-btn[hidden], .pl-queue[hidden], .pl-playlist-tools .pl-btn[hidden] { display: none; }
+/* the queue: a list between the player strip and the page */
+.pl-queue { flex: none; max-height: 45%; overflow-y: auto; background: var(--pl-card); border-bottom: 1px solid var(--pl-line); padding: 4px 12px 8px; }
+.pl-queue-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.pl-queue-save select, .pl-queue-save input { font: inherit; font-size: 14px; padding: 5px 8px; max-width: 100%; color: var(--pl-fg);
+  border: var(--pl-field-border); border-radius: var(--pl-field-radius); background: var(--pl-field-bg); }
+.pl-queue-save [hidden] { display: none; }
+.pl-queue-list { margin: 0; padding: 0 0 0 2.6em; }
+.pl-queue-list li { border-top: 1px solid var(--pl-line); }
+.pl-queue-list li::marker { color: var(--pl-dim); font-size: 13px; }
+.pl-queue-item { font: inherit; text-align: left; color: inherit; background: none; border: 0; padding: 8px 0; cursor: pointer;
+  width: calc(100% - 8.5em); overflow-wrap: anywhere; vertical-align: middle; }
+.pl-queue-item span { display: block; font-size: 13px; }
+.pl-queue-list .pl-now .pl-queue-item { color: var(--pl-accent); font-weight: 600; }
+.pl-queue-list .pl-shelf-move, .pl-queue-list .pl-shelf-remove { min-width: 2.4em; min-height: 36px; padding: 4px; vertical-align: middle; }
 /* the "Connecting..." message sits in the middle of the picture, so the buttons below keep their places */
 .pl-iptv .pl-videowrap { position: relative; }
 .pl-iptv .pl-videowrap .pl-toast { top: 50%; bottom: auto; transform: translate(-50%, -50%); max-width: 90%; text-align: center; pointer-events: none; }
