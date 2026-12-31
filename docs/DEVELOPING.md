@@ -131,6 +131,7 @@ digest. The fixes arrive with a new Pluteus version that moves the digest. To ta
 | `/thumb/{root}/{path}?w=N` | cover thumbnail (`thumbnails = true`) |
 | `/cover/{root}/{path}` | the picture of a song or a folder (player, folder page) |
 | `/playlists`, `/playlists/{id}` | the user's playlists |
+| `/api/mix` | JSON: a random mix from the user's libraries (`kind=both` or `kind=video`; without it only songs) |
 | `/api/playlists`, `/api/playlists/{id}` | JSON: list, make, change (`op`: add, move, remove, rename, tidy) and delete a playlist |
 | `/api/shelf/...`, `/api/bookmarks/...`, `/api/progress/...` | per-user JSON for the pages |
 | `POST /upload/uploads[/{folder}]` | multipart upload into a folder of your upload area (`Accept: application/json` answers JSON) |
@@ -232,7 +233,7 @@ Nothing is scanned, built or kept: every call opens only the folders it needs, w
 
 - The artist list lists the folders above the artist level (27 letter folders for `Letter/Artist`). An artist lists its own folder.
 - The alphabetical album lists and an app's full sync go artist by artist as far as the page they show. A next page carries on where the last one stopped.
-- The random lists pick a few folders at random.
+- The random lists pick a few folders at random. What they leave out is in `mix.py`, shared with Shuffle and Random mix.
 - What would need every folder opened is left out: the newest albums, album and song names in a search, the number of albums in the artist list, and a check that a folder at the artist level holds
   music. Artist names are searched, and their albums come along.
 - **Supported:** ping, folders, indexes and directories, artists / artist / album / song, album lists, random songs, a simple search, cover art, lyrics (`getLyricsBySongId`), stars,
@@ -259,6 +260,14 @@ library and path.
   A proxy in front of it can have a lower limit. An app that supports `formPost` sends a form instead.
 - The `.m3u` copies carry the line `#PLUTEUS-PLAYLIST`. Only files with that line are replaced or deleted. Their relative addresses go through the
   libraries as in WebDAV (`../../music/...`), so they do not show where a library is on the disk.
+
+### Random mix
+
+`mix.py` holds what a mix leaves out, and the pick. There is no index, so a pick goes down from the top of a library, one random folder at a time.
+
+- It opens at most about 300 folders and looks for at most about 6 seconds. A library where nothing turns up, such as one with books, is tried less and less.
+- The length of a song is read from the file and kept in the metadata cache. A song without a readable length stays in.
+- `child` on a user and `kids_marker` in `config.toml` decide the audience. The desktop admin program and `pluteus user` do not change `child`: use the admin page or the file.
 
 ### Uploads
 

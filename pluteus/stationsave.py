@@ -13,7 +13,7 @@ import secrets
 import threading
 import time
 
-from . import fetchimage, streams, uploads
+from . import fetchimage, radio, streams, uploads
 from .fs import longpath
 
 KINDS = {"radio": "Radio", "tv": "IPTV"}
@@ -30,7 +30,7 @@ def _text(value, limit: int = 120) -> str:
     return _CONTROL.sub(" ", str(value or "")).strip()[:limit].strip()
 
 
-def _file_text(kind: str, name: str, url: str, ident: str, group: str, logo: str = "") -> str:
+def _file_text(kind: str, name: str, url: str, ident: str, group: str, logo: str = "", kids: bool = False) -> str:
     attrs = ""
     if kind == "tv":
         attrs += ' pluteus-kind="tv"'                    # the page that plays it: a channel, whatever its address ends in
@@ -38,6 +38,8 @@ def _file_text(kind: str, name: str, url: str, ident: str, group: str, logo: str
             attrs += ' tvg-id="%s"' % ident
         if group:
             attrs += ' group-title="%s"' % group
+    if kids:
+        attrs += " " + radio.KIDS
     if logo:
         attrs += ' tvg-logo="%s"' % logo
     return "#EXTM3U\n#EXTINF:-1%s,%s\n%s\n" % (attrs, name, url)
@@ -128,7 +130,7 @@ def _folder(lib, user, parts: tuple, raw: str) -> tuple:
 
 
 def save(lib, quota_mb: int, user, data) -> dict:
-    """Write the stations. data: {"kind": "radio"|"tv", "stations": [{name, url, id, group, country}], "sub": str,
+    """Write the stations. data: {"kind": "radio"|"tv", "stations": [{name, url, id, group, country, audience}], "sub": str,
     "by_country": bool, "overwrite": bool}. Returns {"saved": n, "skipped": n, "folder": "Radio/Norway"}.
     Raises uploads.UploadError (a code from web.UPLOAD_MESSAGES) or ValueError for a request that makes no sense."""
     if not isinstance(data, dict) or data.get("kind") not in KINDS or not isinstance(data.get("stations"), list):
@@ -172,7 +174,7 @@ def save(lib, quota_mb: int, user, data) -> dict:
             skipped += 1
         else:
             text = _file_text(kind, name, url, _ATTRIBUTE.sub("", _text(entry.get("id"), 80)), _ATTRIBUTE.sub("", _text(entry.get("group"), 60)),
-                              _logo_address(entry.get("logo")))
+                              _logo_address(entry.get("logo")), entry.get("audience") == "kids")
             raw = text.encode("utf-8")
             if quota_left is not None:
                 if len(raw) > quota_left:

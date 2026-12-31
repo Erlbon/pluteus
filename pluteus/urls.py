@@ -132,6 +132,9 @@ class Urls:
     def playlists_api(self, ident: int | None = None) -> str:
         return self.base + "/api/playlists" + ("" if ident is None else "/%d" % ident)
 
+    def mix(self) -> str:
+        return self.base + "/api/mix"
+
     def settings(self) -> str:
         return self.base + "/settings"
 

@@ -101,6 +101,8 @@ def test_music_folder_id_limits_every_list_that_takes_it(tmp_path, lib):
     everything = body(call(c, "search3", query="", musicFolderId="1"))["searchResult3"]
     assert [a["name"] for a in everything["album"]] == ["Ompa", "Solo"]
     assert [a["name"] for a in everything["artist"]] == ["Kaizers", "Solo"]
+    assert body(call(c, "getRandomSongs", musicFolderId="2"))["randomSongs"]["song"] == []      # the sample is shorter than a mix takes
+    c.app.state.state.set_prefs("alice", {"mix_shortest": 0})
     songs = body(call(c, "getRandomSongs", size="50", musicFolderId="2"))["randomSongs"]["song"]
     assert songs and all(s["path"].startswith("Wardruna/") for s in songs)
     call(c, "star", albumId=ALBUM)

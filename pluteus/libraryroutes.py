@@ -151,7 +151,7 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
                     path = lib.folder_path(user, root, parts)
                 except (NotFound, PathError, OSError):
                     return None
-                return streams.collect(path) if streams.is_stream_folder(path, listed) else None      # no second look at the folder
+                return streams.collect(path, "" if user.child else lib.cfg.kids_marker) if streams.is_stream_folder(path, listed) else None      # no second look at the folder
             found = await run_in_threadpool(stream_folder)
             if found and found[0]:
                 tiles = {s["parts"][0] for s in found[0] if len(s["parts"]) == 1}

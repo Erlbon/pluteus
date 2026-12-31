@@ -31,6 +31,8 @@
   var random = document.getElementById("stream-random");
   if (random) random.addEventListener("click", function () {
     var visible = tiles.filter(function (t) { return !t.hidden; });
+    var pick = visible.filter(function (t) { return !t.hasAttribute("data-kids"); });      // children's stations only when nothing else shows
+    if (pick.length) visible = pick;
     if (!visible.length) return;
     var link = visible[Math.floor(Math.random() * visible.length)].querySelector("a");
     if (link) location.href = link.href;

@@ -18,6 +18,7 @@ A user with no folders sees nothing.
 | **Personal upload folder** | An own folder for [uploads](uploads.md) |
 | **May write shared notes** | Writing, replacing and deleting notes in libraries with `notes = "edit"` |
 | **May use this admin page** | Everything on the admin page, and all private folders |
+| **A child** | [Random mix and Shuffle](music.md#what-a-mix-leaves-out) also take from folders with the `.kids` marker, and never from adult folders. It changes nothing in what the user can open |
 
 > [!WARNING]
 > Give the admin right only to people you trust completely. An administrator can share any folder that the server can read, and can change
@@ -96,6 +97,7 @@ Put an empty file with one of these names in a folder. It works for the folder a
 - When private folders are inside each other, each `.private` file must allow the user.
 - A change works after about one minute.
 - You can change the file names with `adult_marker`, `private_marker` and `hidden_marker` in `config.toml`.
+- A `.kids` file hides nothing. It only keeps a folder out of [random mixes](music.md#what-a-mix-leaves-out). You can change its name with `kids_marker`.
 
 > [!WARNING]
 > Do not use `.hidden` to protect a folder. It only leaves the folder out of the lists. Use `.private` for that.

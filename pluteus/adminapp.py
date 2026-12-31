@@ -394,7 +394,7 @@ def create_admin_app(main_app) -> Starlette:
         def action(model, form):
             adult, upload, admin = flags_of(form)
             return "added", model.add_user(_first(form, "name"), _first(form, "password"), _first(form, "again"), roots_of(form),
-                                           adult, upload, admin, "notes" in form)
+                                           adult, upload, admin, "notes" in form, "child" in form)
         return await change(request, user, action)
 
     @guarded
@@ -413,7 +413,7 @@ def create_admin_app(main_app) -> Starlette:
             adult, upload, admin = flags_of(form)
             if admins_after(model, name, admin) < 1:
                 raise EditError("there must be at least one admin: this change would leave none")
-            return "access", model.set_access(name, roots_of(form), adult, upload, admin, "notes" in form)
+            return "access", model.set_access(name, roots_of(form), adult, upload, admin, "notes" in form, "child" in form)
         return await change(request, user, action)
 
     @guarded

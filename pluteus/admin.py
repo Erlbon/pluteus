@@ -86,12 +86,12 @@ class AdminModel:
 
     # Each change returns the Config as saved, so a running server can put the new users in force at once (adminapp.py).
     def add_user(self, name: str, password: str, again: str, roots=(), adult: bool = False, upload: bool = True,
-                 admin: bool = False, notes: bool = False) -> Config:
+                 admin: bool = False, notes: bool = False, child: bool = False) -> Config:
         name = name.strip()
         if not name:
             raise EditError("the user needs a name")
         self._check_password(password, again)
-        return useredit.add_user(self.path, name, hash_password(password), tuple(roots), adult, upload, admin, notes)
+        return useredit.add_user(self.path, name, hash_password(password), tuple(roots), adult, upload, admin, notes, child)
 
     def import_users(self, rows: list) -> tuple:
         """Users copied from a linked server, with the password hash they have there (card 101A). See useredit.import_users."""
@@ -101,9 +101,9 @@ class AdminModel:
         self._check_password(password, again)
         return useredit.set_user(self.path, name, password_hash=hash_password(password))
 
-    def set_access(self, name: str, roots=(), adult: bool = False, upload: bool = True, admin: bool = False, notes=None) -> Config:
-        """roots: root names, or ("*",) for every root; empty = none. notes: None leaves the right as it is."""
-        return useredit.set_user(self.path, name, roots=tuple(roots), adult=adult, upload=upload, admin=admin, notes=notes)
+    def set_access(self, name: str, roots=(), adult: bool = False, upload: bool = True, admin: bool = False, notes=None, child=None) -> Config:
+        """roots: root names, or ("*",) for every root; empty = none. notes, child: None leaves it as it is."""
+        return useredit.set_user(self.path, name, roots=tuple(roots), adult=adult, upload=upload, admin=admin, notes=notes, child=child)
 
     def remove_user(self, name: str) -> Config:
         with useredit.EDIT_LOCK:                  # the count and the removal are one step

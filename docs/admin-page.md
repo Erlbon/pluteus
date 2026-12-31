@@ -139,7 +139,7 @@ On a link marked on both sides you can also **import users** from the other serv
    here (left out), and the rights. A name that is already a user here is left as it is.
 3. Untick anyone you do not want, then select **Import the ticked users**.
 
-An imported user signs in with the same password as on the other server (a password changed later on one server is not changed on the other). Adult, uploads and notes
+An imported user signs in with the same password as on the other server (a password changed later on one server is not changed on the other). Adult, uploads, notes and child
 come along. Administrator never does (give it on this page), and neither do app keys: the user makes new ones. The copy hands over password hashes, so open it only
 for a server you run yourself.
 

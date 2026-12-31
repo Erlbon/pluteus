@@ -50,6 +50,7 @@ class User:
     admin: bool = False    # may sign in to the admin page (admin_port); never given by default
     read_only: bool = False  # set only on a login made with the user's app key: reading and listing, nothing else (see auth.py)
     notes: bool = False    # may write shared notes into the libraries that allow it (notes = "edit" on the root)
+    child: bool = False    # a random mix takes from the folders with the kids marker too, and never from adult folders (mix.py)
 
     def may_use(self, root_name: str) -> bool:
         return ALL_ROOTS in self.roots or root_name in self.roots
@@ -104,6 +105,7 @@ class Config:
     adult_marker: str = ".adult"
     private_marker: str = ".private"   # folder (and below) only for administrators, plus any users named inside the file
     hidden_marker: str = ".hidden"     # folder left out of listings and feeds (a direct link still works)
+    kids_marker: str = ".kids"         # folder (and below) left out of a random mix, except for users marked as a child
     realm: str = "pluteus"
     auth_cache_seconds: int = 300
     anonymous_user: str = ""   # requests with NO credentials act as this user (off by default)
@@ -155,11 +157,11 @@ class Config:
 _SERVER_KEYS = {"host", "port", "page_size", "base_path", "realm", "auth_cache_seconds", "anonymous_user",
                 "session_days", "cookie_secure", "trust_proxy", "allowed_hosts", "opds_pse", "show_all_files", "text_view_kb",
                 "admin_port", "admin_host", "site_port", "update_check", "update_repo", "share_target", "join_token", "join_user", "admin_url", "library_bases", "subsonic", "subsonic_uploads", "webdav", "kosync", "kobo", "thumbnails", "relay", "relay_streams_user", "relay_streams_total", "relay_key", "relay_allow", "cast", "cast_media_base", "debug"}
-_GLOBAL_KEYS = {"exclude", "extensions", "display_strip", "adult_marker", "private_marker", "hidden_marker", "metadata", "cache_dir",
+_GLOBAL_KEYS = {"exclude", "extensions", "display_strip", "adult_marker", "private_marker", "hidden_marker", "kids_marker", "metadata", "cache_dir",
                 "data_dir", "themes_dir", "theme", "uploads_dir", "upload_max_mb", "upload_quota_mb"}
 MAX_ARTIST_LEVEL = 5
 _ROOT_KEYS = {"name", "path", "notes", "subsonic", "artist_level"}
-_USER_KEYS = {"name", "password_hash", "roots", "adult", "upload", "admin", "notes"}
+_USER_KEYS = {"name", "password_hash", "roots", "adult", "upload", "admin", "notes", "child"}
 _SERVER_USER_KEYS = {"name", "roots", "adult", "video", "trusted"}      # never upload, admin or notes: a server user cannot have them
 _CAST_DEVICE_KEYS = {"name", "address", "kind", "users"}
 CAST_KINDS = ("cast",)
@@ -305,7 +307,7 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
         where = "user %r" % name
         allowed = _allowed_roots(u, roots, where)
         users[name] = User(name, u["password_hash"], allowed, _flag(u, "adult", False, where), _flag(u, "upload", True, where),
-                           _flag(u, "admin", False, where), False, _flag(u, "notes", False, where))
+                           _flag(u, "admin", False, where), False, _flag(u, "notes", False, where), _flag(u, "child", False, where))
     if not users:
         raise ConfigError("no [[users]] defined")
 
@@ -408,6 +410,7 @@ def parse_config(data: dict, check_roots: bool = True) -> Config:
         adult_marker=str(opts.get("adult_marker", ".adult")),
         private_marker=str(opts.get("private_marker", ".private")),
         hidden_marker=str(opts.get("hidden_marker", ".hidden")),
+        kids_marker=str(opts.get("kids_marker", ".kids")),
         realm=str(server.get("realm", "pluteus")),
         auth_cache_seconds=int(server.get("auth_cache_seconds", 300)),
         anonymous_user=anonymous_user,

@@ -35,7 +35,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  RedirectResponse, Response, StreamingResponse)
 from starlette.routing import Route
 
-from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, notes, opds, opds2, playlists, radio, relay, stationsave, streams, thumbs, textview, uploads, vault, web
+from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, mix, notes, opds, opds2, playlists, radio, relay, stationsave, streams, thumbs, textview, uploads, vault, web
 from . import status as statuspage
 from .auth import Authenticator
 from .bodies import read_limited, read_place
@@ -79,7 +79,6 @@ STATIC_ALLOWED ={".css", ".js", ".mjs", ".svg", ".png", ".ico", ".woff2", ".webm
 STATIC_TYPES = {".mjs": "text/javascript", ".pfb": "application/octet-stream", ".wasm": "application/wasm"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS", "PROPFIND"}       # PROPFIND (WebDAV) only reads
 NO_CACHE = {"Cache-Control": "no-cache"}
-NO_SHUFFLE_MARKERS = (".noshuffle", "noshuffle", "noshuffle.txt")      # an empty file with one of these names keeps a folder out of Shuffle
 
 
 # An OSError that means "the share or drive is away for the moment" (answered 503, try again); every other one is a real failure (500).
@@ -1082,12 +1081,15 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                     prefs["tap_turn"] = form["tap_turn"]
                 if form.get("playlist_files") in ("yes", "no"):
                     prefs["playlist_files"] = form["playlist_files"] == "yes"
+                if re.fullmatch("[0-9]{1,3}", form.get("mix_shortest", "")):
+                    prefs["mix_shortest"] = min(int(form["mix_shortest"]), mix.MAX_SHORTEST)
             await run_in_threadpool(state.update_prefs, user.name, change)
             await run_in_threadpool(playlists.update_copies, lib, state, cfg.upload_quota_mb, user)
             return RedirectResponse(urls.settings() + "?saved=1", 303)
         return HTMLResponse(web.settings_page(ctx_for(user), themes.names(), "saved" in request.query_params,
                                               stations=lib.uploads_enabled(user),
                                               playlist_files=bool(state.get_prefs(user.name).get("playlist_files")),
+                                              shortest=mix.shortest(state.get_prefs(user.name)),
                                               streams=bool(cfg.relay and lib.uploads_enabled(user) and vault_state["vault"] is not None)))
 
     # ---- personal upload folder: upload, new folder, rename, delete -----------------------------------------------
@@ -1612,19 +1614,15 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
     @guarded("web")
     async def queue(request: Request, user):
         """Every audio file of a folder and (unless the user switched it off in Settings) the folders below it, in play order, for the player
-        in the shell. With ?mix=1 (the Shuffle button) the list is for a random order and leaves out what a mix never includes: a folder below
-        the one you pressed Shuffle in that holds a no-shuffle marker file (it and everything below it), and .m4b audiobooks."""
+        in the shell. With ?mix=1 (the Shuffle button) the list is for a random order and leaves out what a mix never includes (mix.py). A marker
+        file counts in the folders below the one you pressed Shuffle in."""
         root = request.path_params["root"]
         parts = _parts(request.path_params.get("path", ""))
-        mix = request.query_params.get("mix") == "1"
-        max_depth = 6 if state.get_prefs(user.name).get("queue_subfolders", True) is not False else 0
-
-        def marked(here: tuple) -> bool:
-            try:
-                folder = lib.folder_path(user, root, here)
-            except (NotFound, PathError, OSError):
-                return False
-            return any(os.path.isfile(os.path.join(folder, name)) for name in NO_SHUFFLE_MARKERS)
+        shuffled = request.query_params.get("mix") == "1"
+        prefs = state.get_prefs(user.name)
+        max_depth = 6 if prefs.get("queue_subfolders", True) is not False else 0
+        if shuffled:
+            user = mix.listener(user)
 
         has_note: dict = {}
 
@@ -1637,7 +1635,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             def walk(here: tuple, depth: int):
                 if depth > max_depth or visited[0] >= 600 or len(found) >= 2000:
                     return
-                if mix and depth > 0 and marked(here):
+                if shuffled and depth > 0 and mix.left_out(lib, user, root, here):
                     return
                 visited[0] += 1
                 entries = lib.list_dir(user, root, here, True, False)
@@ -1645,10 +1643,10 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                 # second listing of every album folder doubled the time "Play all" took)
                 has_note[here] = (any(not e.is_dir and e.name.lower() in NOTE_TOP for e in entries)
                                   or (root != UPLOADS_ROOT and lib.uploads_enabled(user) and notes.has_overlay(lib, user, root, here)))
-                for e in entries:
-                    if mix and e.name.lower().endswith(".m4b"):
-                        continue
-                    if not e.is_dir and kinds.kind_of(e.name) == "audio" and len(found) < 2000:
+                songs = (mix.songs_of(lib, meta, entries, mix.shortest(prefs)) if shuffled
+                         else [e for e in entries if not e.is_dir and kinds.kind_of(e.name) == "audio"])
+                for e in songs:
+                    if len(found) < 2000:
                         item = playlists.track(lib, urls, root, e.parts)
                         about = about_for(here)
                         if about:                                  # the player bar's link: the note about the artist, album or author
@@ -1661,6 +1659,16 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
             return found, len(found) >= 2000 or visited[0] >= 600
         found, truncated = await run_in_threadpool(build)
         return JSONResponse({"items": found, "truncated": truncated})
+
+    @guarded("api")
+    async def random_mix(request: Request, user):
+        """Songs and videos from all over the user's libraries, for the Random mix button on the home page. ?kind=both or video; without it only songs."""
+        wanted = {"both": ("audio", "video"), "video": ("video",)}.get(request.query_params.get("kind", ""), ("audio",))
+
+        def build():
+            found = mix.pick(lib, meta, user, [r.name for r in lib.roots_for(user)], mix.SONGS, mix.shortest(state.get_prefs(user.name)), wanted)
+            return [playlists.track(lib, urls, root, e.parts) for root, e in found]
+        return JSONResponse({"items": await run_in_threadpool(build)}, headers={"Cache-Control": "no-store"})
 
     def cover_source(info, root: str):
         """(bytes, mime) of the picture that stands for a book: the cover of an EPUB, the first page of a comic, the picture of a song."""
@@ -1937,6 +1945,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         Route("/api/stations/missing", stations_missing),
         Route("/api/stations/logos", stations_logos, methods=["POST"]),
         Route("/api/station-logo/{root}/{path:path}", station_logo, methods=["POST"]),
+        Route("/api/mix", random_mix),
         Route("/api/queue/{root}/{path:path}", queue),
         Route("/api/queue/{root}", queue),
         Route("/manifest.webmanifest", manifest),

@@ -158,7 +158,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 /* ---- forms and buttons ---- */
 .pl-field { display: block; margin: 10px 0; }
 .pl-field span { display: block; font-size: 13px; color: var(--pl-dim); margin-bottom: 3px; }
-.pl-field input[type=text], .pl-field input[type=password], .pl-field input:not([type]), .pl-field select, .pl-field textarea {
+.pl-field input[type=text], .pl-field input[type=number], .pl-field input[type=password], .pl-field input:not([type]), .pl-field select, .pl-field textarea {
   width: 100%; padding: 8px 12px; font: inherit; color: var(--pl-fg);
   border: var(--pl-field-border); border-radius: var(--pl-field-radius);
   background: var(--pl-field-bg); box-shadow: var(--pl-field-shadow);
@@ -539,11 +539,12 @@ html.pl-tv #sp-close { width: 56px; height: 56px; }
 .pl-shell-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
 .pl-shell-prog i { display: block; height: 2px; width: 0; background: var(--pl-accent); }
 .pl-play-all { margin: 8px 0; }
+.pl-mix[hidden] { display: none; }
 .pl-shell-player .pl-vol-btn[hidden], .pl-queue[hidden], .pl-playlist-tools .pl-btn[hidden] { display: none; }
 /* the queue: a list between the player strip and the page */
 .pl-queue { flex: none; max-height: 45%; overflow-y: auto; background: var(--pl-card); border-bottom: 1px solid var(--pl-line); padding: 4px 12px 8px; }
 .pl-queue-save { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
-.pl-queue-save select, .pl-queue-save input { font: inherit; font-size: 14px; padding: 5px 8px; max-width: 100%; color: var(--pl-fg);
+.pl-mix select, .pl-queue-save select, .pl-queue-save input { font: inherit; font-size: 14px; padding: 5px 8px; max-width: 100%; color: var(--pl-fg);
   border: var(--pl-field-border); border-radius: var(--pl-field-radius); background: var(--pl-field-bg); }
 .pl-queue-save [hidden] { display: none; }
 .pl-queue-list { margin: 0; padding: 0 0 0 2.6em; }
@@ -702,6 +703,7 @@ body.pl-reader-page, .pl-reader-stage { overscroll-behavior: contain; }
   .pl-bar .pl-btn.pl-bar-link, .pl-bar .pl-scheme, .pl-bar a.pl-bar-link { padding: 6px; }
   .pl-bar:not(.pl-admin-bar) { gap: 6px; }                       /* the site bar has room: its four buttons do not touch */
   .pl-shell-player:not(.pl-merged) { gap: 4px; padding: 2px 10px; }  /* 40 px buttons: keep the strip low and the title wide */
+  .pl-shell-link:not([hidden]) + #sp-pos { display: none; }          /* no room for the title beside both */
   .pl-bar .pl-brand { margin-right: 2px; }
 }
 .pl-admin { max-width: 980px; }

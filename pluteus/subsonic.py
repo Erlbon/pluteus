@@ -37,7 +37,7 @@ from xml.sax.saxutils import escape, quoteattr
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, PlainTextResponse, Response
 
-from . import __version__, aboutfiles, kinds, markdown, mediainfo, notes, playlists, radio, textview, thumbs
+from . import __version__, aboutfiles, kinds, markdown, mediainfo, mix, notes, playlists, radio, textview, thumbs
 from .auth import verify_password
 from .bodies import read_limited
 from .config import MAX_ARTIST_LEVEL, UPLOADS_ROOT
@@ -679,7 +679,8 @@ class Subsonic:
 
     def _random_albums(self, user, wanted: str, count: int) -> list:
         """[(root, entry, songs)] picked at random, folder by folder (a random letter, a random artist, a random album): a few listings
-        each, never the whole library."""
+        each, never the whole library. What a mix never holds (mix.py) is left out."""
+        user = mix.listener(user)
         roots = self._roots(user, wanted)
         out, seen, misses = [], set(), 0
         for _ in range(count * 4):
@@ -693,10 +694,12 @@ class Subsonic:
                     dirs = self._list(user, r.name, parts, False)[0]
                 except (NotFound, OSError):
                     dirs = []
-                if not dirs:
+                if not dirs or mix.left_out(self.lib, user, r.name, parts):
                     break
                 parts = random.choice(dirs).parts
             else:
+                if mix.left_out(self.lib, user, r.name, parts):
+                    continue
                 try:
                     dirs, loose = self._list(user, r.name, parts, False)
                 except (NotFound, OSError):
@@ -705,8 +708,11 @@ class Subsonic:
                 if not choices:
                     continue
                 album, entry = random.choice(choices)
-                songs = len(loose) if album == parts else self._songs_in(user, r.name, album)
-                if songs and (r.name, album) not in seen:
+                if album != parts and mix.left_out(self.lib, user, r.name, album):
+                    continue
+                files = loose if album == parts else self._album_files(user, r.name, album, False)
+                songs = len(files)
+                if any(not e.name.lower().endswith(".m4b") for e in files) and (r.name, album) not in seen:
                     seen.add((r.name, album))
                     if album != parts:
                         entry = (self._dated([entry]) or [entry])[0]      # the date of the one album that is shown
@@ -1290,17 +1296,11 @@ class Subsonic:
 
     def random_songs(self, user, p):
         size, _ = self._window({"size": p.get("size", "10")})
-        songs = []
-        for r, e, _songs in self._random_albums(user, self._wanted(user, p), 12):
-            try:
-                inside = self._album_songs(user, r, e.parts)
-            except (NotFound, OSError):
-                continue
-            songs += self._songs(r, inside, user)
-            if len(songs) >= size * 3:
-                break
+        roots = [r.name for r in self._roots(user, self._wanted(user, p))]
+        found = mix.pick(self.lib, self.meta, user, roots, size, mix.shortest(self.state.get_prefs(user.name)))
+        songs = [song for root in roots for song in self._songs(root, [e for r, e in found if r == root], user)]
         random.shuffle(songs)
-        return {"randomSongs": {"song": songs[:size]}}
+        return {"randomSongs": {"song": songs}}
 
     @staticmethod
     def _paged_window(p, name: str) -> tuple:

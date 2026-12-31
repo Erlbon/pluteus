@@ -1083,7 +1083,7 @@ def copy_pair(tmp_path, monkeypatch):
     Returns (receiving app, its site, its admin page, Home's app, Home's admin page)."""
     (tmp_path / "sharing" / "comics").mkdir(parents=True)
     users = "".join('[[users]]\nname = "%s"\npassword_hash = "%s"\nroots = [%s]\n%s\n' % (name, hash_password("pw-" + name, n=2 ** 4), roots, more)
-                    for name, roots, more in (("carol", '"books", "comics"', "upload = false\nnotes = true\nadmin = true\n"), ("dave", '"books"', "adult = true\n"),
+                    for name, roots, more in (("carol", '"books", "comics"', "upload = false\nnotes = true\nadmin = true\n"), ("dave", '"books"', "adult = true\nchild = true\n"),
                                               ("erin", '"*"', ""), ("frank", '"books"', ""), ("visitor", '"books"', "")))
     home, home_site, home_admin = server(tmp_path, "sharing", '%s[[roots]]\nname = "comics"\npath = "%s"\n\n[[server_users]]\nname = "own"\nroots = ["books"]\n'
                                          'trusted = true\n' % (users, str(tmp_path / "sharing" / "comics").replace("\\", "/")), options='anonymous_user = "visitor"')
@@ -1123,7 +1123,7 @@ def test_the_users_of_a_trusted_link_are_copied_only_while_the_owner_has_opened_
     assert set(users) == {"alice", "carol", "dave"}                                                            # erin was not ticked, mallory was not offered
     carol, dave, theirs = users["carol"], users["dave"], load_config(str(there)).users
     assert (carol.roots, carol.upload, carol.notes, carol.adult, carol.admin) == (("books",), False, True, False, False)    # admin never comes along
-    assert (dave.roots, dave.adult, dave.admin) == (("books",), True, False)
+    assert (dave.roots, dave.adult, dave.child, dave.admin) == (("books",), True, True, False) and not carol.child
     assert carol.password_hash == theirs["carol"].password_hash and users["alice"].password_hash == own_alice
     assert site.get("/", headers=basic("carol", "pw-carol")).status_code == 200                                # the same password, in force at once
     assert site.get("/", headers=basic("carol", "wrong-password")).status_code == 401
@@ -1152,6 +1152,7 @@ def test_what_a_linked_server_hands_over_is_checked_row_by_row_and_a_name_that_i
     monkeypatch.setattr(linkclient, "send", lambda *a, **k: answer[0])
     got, unusable = linkimport.fetch("Home", "http://x:1", "key")
     assert [r["name"] for r in got] == ["carol", "Carol2"] and unusable == 6
+    assert got[0]["child"] is False                                                                            # an older server does not send it
     planned = linkimport.plan([*got, {**good, "name": "Alice"}], {"books"}, ["alice"])
     assert [(p["name"], p["roots"], p["dropped"], p["exists"]) for p in planned] == [
         ("carol", ("books",), ("gone",), False), ("Carol2", ("*",), (), False), ("Alice", ("books",), ("gone",), True)]    # "every library" stays; letter case does not make a second user
