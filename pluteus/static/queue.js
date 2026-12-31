@@ -8,7 +8,7 @@
   try { shell = window.parent !== window ? window.parent.plShell : null; } catch (e) { shell = null; }
   var main = document.querySelector("main[data-queue]"), mix = document.getElementById("mix");
   if (shell && mix) {
-    var start = document.getElementById("mix-play"), note = document.getElementById("mix-note");
+    var start = document.getElementById("mix-play"), note = document.getElementById("mix-status");
     mix.hidden = false;
     start.addEventListener("click", function () {
       start.disabled = true;

@@ -262,7 +262,7 @@ def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: lis
     # the button works in the shell only (queue.js shows it)
     mix = ("<p class='pl-mix' id='mix' data-url='%s' hidden><button type='button' class='pl-btn' id='mix-play'>Random mix</button> "
            "<select id='mix-kind' aria-label='What the mix holds'><option value=''>Music</option><option value='both'>Music and videos</option>"
-           "<option value='video'>Videos</option></select> <span class='pl-muted' id='mix-note' role='status'></span></p>" % escape(ctx.urls.mix()))
+           "<option value='video'>Videos</option></select> <span class='pl-muted' id='mix-status' role='status'></span></p>" % escape(ctx.urls.mix()))
     body = ("<main class='pl-main'><h1>File Library</h1>%s%s%s"
             "<section class='pl-card pl-home-box' aria-label='Browse'><h2>Browse</h2>"
             "<ul class='pl-list pl-roots'>%s</ul></section>%s"
