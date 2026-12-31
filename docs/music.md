@@ -23,6 +23,33 @@ and everything below it.
 
 To play only the files in the folder itself, change **Play all and Shuffle on a folder** in **Settings**. You can hide the speed and sleep controls there too.
 
+## Playlists
+
+1. Play a folder or a song.
+2. Select the list button in the player bar. The queue opens: you can move songs, take songs off, or select a song to play it.
+3. Choose what to save, and select **Save**. You can make a new playlist or add to one you have.
+
+Your playlists are on the home page. Open one to play it, change the order, rename it or delete it. Only you see your playlists.
+
+A song that you moved, renamed or deleted on the disk is not found by the playlist. The page says how many there are. Select **Take them off the list**
+to remove them.
+
+**Copies as files:** in **Settings**, choose **Keep a copy of each in the folder Playlists**. Pluteus then keeps an `.m3u` file for each playlist in the
+folder `Playlists` of your upload folder. This goes one way: if you change such a file, the playlist does not change, and the next change to a playlist
+writes the file again. You need an upload folder for this.
+
+**Your own `.m3u` files:** a playlist file with relative paths opens as a playlist, in a library and in your upload folder:
+
+```
+#EXTM3U
+#EXTINF:215,First song
+Album/01 First song.mp3
+../Other album/03 Third song.mp3
+```
+
+A path can go to another library through its name: from the top folder of a library, `../music/Artist/Song.mp3`. Full paths, such as `C:\Music\Song.mp3`, are left
+out.
+
 ## Audiobooks
 
 For `.m4b` files the player also has chapters, bookmarks and a sleep timer (15, 30 or 60 minutes, or the end of the file). Your place and your
@@ -57,8 +84,9 @@ The apps see the same folders that you see on the web site. They cannot change t
 - A star in the app is the same as **Favourites** on the web site.
 - A folder with the name `Radio` at the top of a library or of your uploads gives the internet radio list of the app.
 - The play queue, and the place in it, is saved for each user.
+- Playlists are the same as on the web site. Videos in them, and songs from a library that music apps may not see, are not shown in the app.
 
-Playlists do not work, and Pluteus does not make files smaller for mobile data. The search does not find albums or songs by name, except
+Pluteus does not make files smaller for mobile data. The search does not find albums or songs by name, except
 the albums of an artist it finds. There is no list of the newest albums.
 
 ### How Pluteus finds artists and albums

@@ -44,7 +44,7 @@ Library servers that index everything into a database flatten the folder tree an
 
 - No library database, no search across the whole library (only a name match for Subsonic apps), no "recently added" and no duplicate detection.
 - No online metadata look-ups: it only reads the tags already inside your files.
-- No HEIC conversion, no transcoding, no docked mini-player, no Subsonic playlists, and no accounts for sign-up.
+- No HEIC conversion, no transcoding, no docked mini-player, and no accounts for sign-up.
 
 Cover thumbnails exist but are off by default. They are made from the files when someone asks, never in the background. Anything that would need scanning the tree is left out on purpose:
 that lightness is the point. It is not a replacement for Nextcloud, Calibre or Jellyfin.
@@ -130,6 +130,8 @@ digest. The fixes arrive with a new Pluteus version that moves the digest. To ta
 | `/ereader`, `/e` | the library as plain pages for an e-reader's web browser |
 | `/thumb/{root}/{path}?w=N` | cover thumbnail (`thumbnails = true`) |
 | `/cover/{root}/{path}` | the picture of a song or a folder (player, folder page) |
+| `/playlists`, `/playlists/{id}` | the user's playlists |
+| `/api/playlists`, `/api/playlists/{id}` | JSON: list, make, change (`op`: add, move, remove, rename, tidy) and delete a playlist |
 | `/api/shelf/...`, `/api/bookmarks/...`, `/api/progress/...` | per-user JSON for the pages |
 | `POST /upload/uploads[/{folder}]` | multipart upload into a folder of your upload area (`Accept: application/json` answers JSON) |
 | `POST /files/{mkdir,rename,delete}/uploads/{path}` | new folder (in `path`), rename (`name` field), delete |
@@ -234,13 +236,29 @@ Nothing is scanned, built or kept: every call opens only the folders it needs, w
 - What would need every folder opened is left out: the newest albums, album and song names in a search, the number of albums in the artist list, and a check that a folder at the artist level holds
   music. Artist names are searched, and their albums come along.
 - **Supported:** ping, folders, indexes and directories, artists / artist / album / song, album lists, random songs, a simple search, cover art, lyrics (`getLyricsBySongId`), stars,
-  stream and download with Range.
+  playlists, stream and download with Range.
 - Cover art is scaled down to the size the app asks for when Pillow is installed, else the original is sent.
 - A music folder chosen in the app (`musicFolderId`) limits the artist and album lists, search, random songs and stars to that library.
 - **Login:** the salted-token login with the app key, or an API key in apps that support it. The real password also works in apps that send it as `p`. Failed logins count against the same lock
   as the web login.
 - The ticks in the **Music apps (Subsonic)** box are kept as `subsonic = false` on the `[[roots]]` entry, and `subsonic_uploads = false` in `[server]` for the upload folders.
 - The Folder Redactor writes the `about.md` layout notes; Pluteus only reads them.
+
+### Playlists
+
+`playlists.py` holds what the web pages, the Subsonic calls and the `.m3u` files share. A playlist is a row in `state.sqlite3` with the songs as
+library and path.
+
+- The library checks every path each time a list is shown. A song that is gone or closed is left out and counted, and it stays in the list until the user
+  takes it off. A song on a drive that is away is never taken off.
+- A change from a page names the place and the address of the song. If another tab or an app changed the list, the server refuses with 409.
+- An app sees only songs, in the libraries that music apps may see. Its `songIndexToRemove` counts in what it saw. The rest stays in the list when the
+  app replaces it.
+- `getPlaylists` opens no files: the number of songs is what is stored, and the duration is 0. `getPlaylist` checks the files and reads the tags.
+- Many apps name every song in the address of one call. With `subsonic = true` the server therefore takes a request head of 256 KB instead of 16 KB.
+  A proxy in front of it can have a lower limit. An app that supports `formPost` sends a form instead.
+- The `.m3u` copies carry the line `#PLUTEUS-PLAYLIST`. Only files with that line are replaced or deleted. Their relative addresses go through the
+  libraries as in WebDAV (`../../music/...`), so they do not show where a library is on the disk.
 
 ### Uploads
 

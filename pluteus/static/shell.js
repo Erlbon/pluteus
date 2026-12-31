@@ -166,6 +166,7 @@
     if (n < 0 || n >= queue.length) return;
     index = n;
     show();
+    markRow();
     pauseFrameMedia();
     load(queue[n]);
     startNow();
@@ -177,6 +178,7 @@
     audio.pause(); audio.removeAttribute("src"); audio.load();
     queue = []; index = -1;
     strip.hidden = true;
+    openList(false);
     document.body.classList.remove("pl-shell-playing");
     paint();
   }
@@ -247,6 +249,101 @@
     onChange: function (fn) { listen(fsListeners, fn); }
   };
 
+  /* ---- the queue as a list under the strip: play, move or take off a song, and save it as a playlist ---- */
+  var listBtn = el("sp-list"), panel = el("sq"), rowList = el("sq-list"), saveForm = el("sq-save");
+  function rowButton(op, sign, label, title) {
+    var b = document.createElement("button");
+    b.type = "button"; b.dataset.row = op; b.textContent = sign; b.title = label;
+    b.className = op === "remove" ? "pl-shelf-remove" : "pl-shelf-move";
+    b.setAttribute("aria-label", label + ": " + title);
+    return b;
+  }
+  function drawList() {
+    if (panel.hidden) return;
+    rowList.textContent = "";
+    queue.forEach(function (item) {
+      var row = document.createElement("li"), play = document.createElement("button"), where = document.createElement("span");
+      play.type = "button"; play.className = "pl-queue-item"; play.dataset.row = "play"; play.textContent = item.title;
+      where.className = "pl-muted"; where.textContent = item.folder || "";
+      play.appendChild(where);
+      row.appendChild(play);
+      row.appendChild(rowButton("up", "\u2191", "Move up", item.title));
+      row.appendChild(rowButton("down", "\u2193", "Move down", item.title));
+      row.appendChild(rowButton("remove", "\u00d7", "Take off the queue", item.title));
+      rowList.appendChild(row);
+    });
+    markRow();
+  }
+  function markRow() {                                      // which row plays now
+    listBtn.hidden = live();
+    if (live()) openList(false);
+    if (panel.hidden) return;
+    var old = rowList.querySelector(".pl-now"), now = rowList.children[index];
+    if (old && old !== now) { old.classList.remove("pl-now"); old.removeAttribute("aria-current"); }
+    if (now) { now.classList.add("pl-now"); now.setAttribute("aria-current", "true"); now.scrollIntoView({ block: "nearest" }); }
+  }
+  function openList(on) {
+    if (panel.hidden !== on) return;
+    panel.hidden = !on;
+    listBtn.setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) { drawList(); if (saveForm) { el("sq-note").textContent = ""; knownLists(); } }
+  }
+  listBtn.addEventListener("click", function () { openList(panel.hidden); });
+  rowList.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-row]");
+    if (!b) return;
+    var row = b.closest("li"), at = Array.prototype.indexOf.call(rowList.children, row), op = b.dataset.row;
+    if (op === "play") { go(at); return; }
+    if (op === "remove") {
+      if (queue.length === 1) { stop(); return; }
+      queue.splice(at, 1);
+      row.remove();
+      if (at < index) index--;
+      else if (at === index) { go(Math.min(at, queue.length - 1)); return; }         // what played is gone: on with the one after it
+    } else {
+      var to = at + (op === "up" ? -1 : 1);
+      if (to < 0 || to >= queue.length) return;
+      queue.splice(to, 0, queue.splice(at, 1)[0]);
+      rowList.insertBefore(row, op === "up" ? rowList.children[to] : rowList.children[to].nextSibling);
+      if (index === at) index = to; else if (index === to) index = at;
+      b.focus();
+    }
+    show();
+  });
+  function ask(url, body) {
+    var how = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    how.credentials = "same-origin";
+    return fetch(url, how).then(function (r) { return r.json(); }).catch(function () { return { error: "The server did not answer." }; });
+  }
+  function knownLists() {
+    var to = el("sq-to"), chosen = to.value;
+    ask(panel.dataset.playlists).then(function (d) {
+      while (to.options.length > 1) to.remove(1);
+      (d.playlists || []).forEach(function (p) { to.add(new Option("Add to: " + p.name, p.id)); });
+      to.value = chosen;
+      if (to.selectedIndex < 0) to.value = "";
+      el("sq-name").hidden = !!to.value;
+    });
+  }
+  if (saveForm) {
+    el("sq-to").addEventListener("change", function () { el("sq-name").hidden = !!this.value; });
+    saveForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var to = el("sq-to").value, note = el("sq-note"), name = el("sq-name");
+      var urls = (el("sq-what").value === "one" ? [queue[index]] : queue).map(function (i) { return i.url; });
+      note.textContent = "Saving\u2026";
+      ask(panel.dataset.playlists + (to ? "/" + to : ""), to ? { op: "add", items: urls } : { name: name.value, items: urls }).then(function (d) {
+        note.textContent = d.error || "Saved: ";
+        if (d.error) return;
+        var link = document.createElement("a");
+        link.href = d.url; link.target = "shell-frame"; link.textContent = d.name + " (" + d.count + ")";
+        name.value = "";
+        knownLists();
+        note.appendChild(link);
+      });
+    });
+  }
+
   /* what the pages in the frame may call */
   window.plShell = {
     fullscreen: fullscreen,
@@ -254,6 +351,14 @@
       queue = (items || []).filter(function (i) { return i && typeof i.url === "string"; }).slice(0, 2000);
       failures = 0;
       if (queue.length) go(Math.max(0, Math.min(start || 0, queue.length - 1)));
+      drawList();
+    },
+    playShuffled: function (items) {
+      var list = items.slice();
+      for (var i = list.length - 1; i > 0; i--) {                       // Fisher-Yates
+        var j = Math.floor(Math.random() * (i + 1)), t = list[i]; list[i] = list[j]; list[j] = t;
+      }
+      if (list.length) window.plShell.playQueue(list, 0);
     },
     /* a TV channel being left: its sound carries on here (item: title, url, folder, page = the address of its picture) */
     keepTv: function (item) {

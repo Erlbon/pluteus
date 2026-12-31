@@ -162,9 +162,66 @@ def _shelf_box(title: str, items: list, movable: bool) -> str:
             % (escape(title), escape(title), rows))
 
 
+HOME_PLAYLISTS = 8                                # how many playlists the home page lists; the rest is one tap further
+
+
+def _playlist_rows(lists: list) -> str:
+    return "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s<span class='pl-muted pl-live-count'>%s</span></a></li>"
+                   % (escape(href), kind_icon("audio"), escape(name), _songs(count)) for name, href, count in lists)
+
+
+def _songs(count: int) -> str:
+    return "%d song%s" % (count, "" if count == 1 else "s")
+
+
+def playlists_page(ctx: Ctx, lists: list) -> str:
+    """lists: (name, address, number of songs) of each playlist of the user."""
+    body = ("<main class='pl-main'><div class='pl-crumbs'><a href='%s'>File Library</a></div><h1>Playlists</h1>%s</main>"
+            % (escape(ctx.urls.home()), ("<ul class='pl-list pl-roots'>%s</ul>" % _playlist_rows(lists)) if lists else
+               "<p class='pl-muted'>You have no playlists yet. Play a folder, open the queue in the player bar and save it as a playlist.</p>"))
+    return layout("Playlists", body, ctx)
+
+
+def playlist_page(ctx: Ctx, name: str, rows: list, *, missing: int, api_url: str = "", file_links: tuple = ()) -> str:
+    """A playlist: the songs this user can open now, and how many of the list they cannot (`missing`). api_url: where changes go, for the
+    user's own list. file_links: (folder, download, as text) of an .m3u file, which is only shown and played."""
+    def button(what: str, label: str, more: str = "") -> str:
+        return "<button type='button' class='pl-btn' data-do='%s'%s>%s</button> " % (what, more, label)
+    def edit(what: str, sign: str, label: str, title: str) -> str:
+        return ("<button type='button' class='pl-shelf-%s' data-row='%s' title='%s' aria-label='%s: %s'>%s</button>"
+                % ("remove" if what == "remove" else "move", what, label, label, escape(title), sign))
+    songs = "".join(
+        "<li class='pl-row pl-recent-row' data-index='%d' data-url='%s' data-view='%s' data-title='%s' data-folder='%s' data-page='%s' data-link-text='%s'>"
+        "<a class='pl-recent-link' href='%s'><span class='pl-kind'>%s</span><span class='pl-recent-text'><span class='pl-title'>%s</span>"
+        "<span class='pl-where pl-muted'>%s</span></span></a>%s</li>"
+        % (r["index"], escape(r["url"]), escape(r["view"]), escape(r["title"]), escape(r["folder"]), escape(r.get("page", "")), escape(r.get("linkText", "")),
+           escape(r["view"]), kind_icon(r["kind"]), escape(r["title"]), escape(r["folder"]),
+           (edit("up", "&uarr;", "Move up", r["title"]) + edit("down", "&darr;", "Move down", r["title"])
+            + edit("remove", "&times;", "Take off the playlist", r["title"])) if api_url else "")
+        for r in rows)
+    crumbs = "<a href='%s'>File Library</a> / " % escape(ctx.urls.home())
+    crumbs += ("<a href='%s'>The folder of this file</a>" % escape(file_links[0])) if file_links else "<a href='%s'>Playlists</a>" % escape(ctx.urls.playlists())
+    tools = (button("play", "Play all", " hidden") + button("shuffle", "Shuffle", " hidden")) if rows else ""
+    if api_url:
+        tools += button("rename", "Rename") + button("delete", "Delete")
+    if file_links:
+        tools += "<a class='pl-btn' href='%s'>Download</a> <a class='pl-btn' href='%s'>Show as text</a>" % (escape(file_links[1]), escape(file_links[2]))
+    away = ""
+    if missing:
+        away = ("<p class='pl-muted'>%s of this list cannot be opened now: moved, deleted, or not open to you.%s</p>"
+                % (_songs(missing), (" " + button("tidy", "Take them off the list").replace("pl-btn", "pl-btn pl-btn-small")) if api_url else ""))
+    body = ("<main class='pl-main' data-playlist='%s' data-api='%s'><div class='pl-crumbs'>%s</div><h1>%s</h1>"
+            "<div class='pl-muted'><span class='pl-song-count'>%d</span> in this list</div><p class='pl-playlist-tools'>%s</p>"
+            "<p class='pl-flash pl-error' role='alert' hidden></p>%s%s</main>"
+            % (escape(ctx.urls.playlists()), escape(api_url), crumbs, escape(name), len(rows), tools, away,
+               "<ul class='pl-list pl-recent pl-shelf-list pl-songs'>%s</ul>" % songs if rows else ""))
+    return layout(name, body, ctx, scripts=(ctx.urls.static("playlists.js"),))
+
+
 def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: list | None = None,
-               favourites: list | None = None, stations: list | None = None, linked: list | None = None) -> str:
-    """linked: (name, what this server last saw of it) of each linked server this user sees; no call is made to draw it."""
+               favourites: list | None = None, stations: list | None = None, linked: list | None = None, playlists: list | None = None) -> str:
+    """linked: (name, what this server last saw of it) of each linked server this user sees; no call is made to draw it.
+    playlists: (name, address, number of songs)."""
     items = "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s</a></li>"
                     % (escape(ctx.urls.browse(r.name)), UPLOADS_ICON if r.name == "uploads" else ROOT_ICON, escape(r.name))
                     for r in roots)
@@ -194,6 +251,10 @@ def roots_page(roots: list, ctx: Ctx, recent: list | None = None, read_next: lis
         cont = ("<section class='pl-card pl-home-box' aria-label='%s'><h2>%s</h2>"
                 "<ul class='pl-list pl-recent'>%s</ul></section>" % (RECENT_TITLE, RECENT_TITLE, rows))
     cont += _shelf_box("Read next", read_next or [], True) + _shelf_box("Favourites", favourites or [], False)
+    if playlists:
+        cont += ("<section class='pl-card pl-home-box' aria-label='Playlists'><h2>Playlists</h2><ul class='pl-list pl-roots'>%s</ul>%s</section>"
+                 % (_playlist_rows(playlists[:HOME_PLAYLISTS]),
+                    "<p><a href='%s'>All %d playlists</a></p>" % (escape(ctx.urls.playlists()), len(playlists)) if len(playlists) > HOME_PLAYLISTS else ""))
     others = ("<section class='pl-card pl-home-box' aria-label='Linked servers'><h2>Linked servers</h2><ul class='pl-list pl-roots'>%s</ul></section>"
               % "".join("<li class='pl-row'><a class='pl-root-link' href='%s'><span class='pl-kind'>%s</span>%s"
                         "<span class='pl-muted pl-live-count'>%s</span></a></li>" % (escape(ctx.urls.linked(name)), ROOT_ICON, escape(name), escape(note))
@@ -795,7 +856,17 @@ def pdf_viewer_page(ctx: Ctx, title: str, *, raw_url: str, download_url: str, ba
                    scripts=(ctx.urls.static("tapzones.js"),), module_scripts=(ctx.urls.static("viewer-pdf.mjs"),))
 
 
-def shell_page(ctx: Ctx, start_url: str) -> str:
+def _queue_panel(ctx: Ctx, save: bool) -> str:
+    """The list of what plays, under the player strip; shell.js fills it. save: this user can keep playlists."""
+    form = ("<form class='pl-queue-save' id='sq-save'><select id='sq-what' aria-label='What to save'><option value='all'>The whole list</option>"
+            "<option value='one'>Only what plays now</option></select><select id='sq-to' aria-label='Which playlist'><option value=''>As a new playlist</option></select>"
+            "<input type='text' id='sq-name' maxlength='100' placeholder='Name' aria-label='Name of the new playlist'>"
+            "<button class='pl-btn pl-btn-small' type='submit'>Save</button><span class='pl-muted' id='sq-note' role='status'></span></form>") if save else ""
+    return ("<section class='pl-queue' id='sq' aria-label='Queue' data-playlists='%s' hidden>%s<ol class='pl-queue-list' id='sq-list'></ol></section>"
+            % (escape(ctx.urls.playlists_api()), form))
+
+
+def shell_page(ctx: Ctx, start_url: str, playlists: bool = False) -> str:
     """The outer page: the pluteus bar, a slim player strip and the whole site in a frame below. The audio lives here, so it keeps
     playing while the frame goes from page to page (folders, readers). Pages shown in the frame hide their own bar (scheme.js)."""
     def btn(ident: str, label: str, icon: str) -> str:
@@ -805,11 +876,11 @@ def shell_page(ctx: Ctx, start_url: str) -> str:
              "<a class='pl-shell-link' id='sp-link' target='shell-frame' href='#' hidden>Picture</a>"
              "<span class='pl-muted' id='sp-pos'></span>%s<div class='pl-shell-prog'><i id='sp-bar'></i></div></div>"
              % (escape(ctx.urls.static("vendor/hls.min.js")), escape(ctx.urls.static("vendor/mpegts.min.js")), btn("sp-prev", "Previous", "prev"), btn("sp-play", "Play", "play"),
-                btn("sp-next", "Next", "next"),
+                btn("sp-next", "Next", "next"), btn("sp-list", "Queue", "menu").replace(" id=", " aria-expanded='false' aria-controls='sq' title='Queue' id=") +
                 "<button type='button' class='pl-vol-btn' id='sp-close' aria-label='Close the player'>&times;</button>"))
     frame = ("<iframe class='pl-shell-frame' id='shell-frame' name='shell-frame' title='Pluteus' src='%s' allow='fullscreen; autoplay'></iframe>"
              % escape(start_url))
-    return layout("Pluteus", strip + frame, ctx, body_class="pl-shell-page", scripts=(ctx.urls.static("shell.js"),), shell=False)
+    return layout("Pluteus", strip + _queue_panel(ctx, playlists) + frame, ctx, body_class="pl-shell-page", scripts=(ctx.urls.static("shell.js"),), shell=False)
 
 
 def iptv_page(ctx: Ctx, title: str, *, stations: list, download_url: str, text_url: str, back_url: str, page_url: str = "",
@@ -1091,7 +1162,8 @@ VIEW_STYLES = (("list", "A list"), ("grid", "Covers (a picture for each book)"))
 EXTRAS_STYLES = (("show", "Show"), ("hide", "Hide"))
 
 
-def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = False, streams: bool = False) -> str:
+def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = False, streams: bool = False,
+                  playlist_files: bool = False) -> str:
     opts = "".join("<option value='%s'%s>%s</option>"
                    % (escape(t), " selected" if t == ctx.theme else "", escape(t)) for t in themes)
     icon_opts = "".join("<option value='%s'%s>%s</option>" % (k, " selected" if k == ctx.icons else "", escape(label))
@@ -1109,6 +1181,7 @@ def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = 
             "<label class='pl-field'><span>Live TV: when I leave the channel page</span><select name='tv_sound'>%s</select></label>"
             "<label class='pl-field'><span>Play all and Shuffle on a folder</span><select name='queue_subfolders'>"
             "<option value='yes'%s>Include the folders below it</option><option value='no'%s>Only the files in that folder</option></select></label>"
+            "%s"
             "<label class='pl-field'><span>Readers: a tap on the page turns it</span><select name='tap_turn'>"
             "<option value='topbottom'%s>Top: back. The rest of the page: forward</option>"
             "<option value='leftright'%s>Left: back. The rest of the page: forward</option></select></label>"
@@ -1125,6 +1198,9 @@ def settings_page(ctx: Ctx, themes: list, saved: bool = False, stations: bool = 
                "".join("<option value='%s'%s>%s</option>" % (k, " selected" if (k == "keep") == ctx.tv_sound else "", label)
                        for k, label in (("keep", "Keep the sound playing in the player bar"), ("stop", "Stop it"))),
                " selected" if ctx.queue_subfolders else "", "" if ctx.queue_subfolders else " selected",
+               ("<label class='pl-field'><span>Playlists as .m3u files in my upload folder</span><select name='playlist_files'>"
+                "<option value='no'%s>No</option><option value='yes'%s>Keep a copy of each in the folder Playlists</option></select></label>"
+                % ("" if playlist_files else " selected", " selected" if playlist_files else "")) if stations else "",
                "" if ctx.tap_turn == "leftright" else " selected", " selected" if ctx.tap_turn == "leftright" else "",
                ("<section class='pl-card'><h2>Radio and TV</h2><p class='pl-muted'>Find stations and channels in public catalogues and save them "
                 "into your upload folder, where pluteus plays them (and shows them to music apps as radio).</p>"

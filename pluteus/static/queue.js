@@ -34,11 +34,7 @@
     fetch(main.dataset.queue + "?mix=1", { credentials: "same-origin" })
       .then(function (r) { return r.ok ? r.json() : { items: [] }; })
       .then(function (data) {
-        var list = ((data && data.items) || []).slice();
-        for (var i = list.length - 1; i > 0; i--) {                       // Fisher-Yates
-          var j = Math.floor(Math.random() * (i + 1)), t = list[i]; list[i] = list[j]; list[j] = t;
-        }
-        if (list.length) shell.playQueue(list, 0);
+        if (data && data.items) shell.playShuffled(data.items);
       }).catch(function () { /* nothing to play */ })
       .then(function () { shuffle.disabled = false; });
   });

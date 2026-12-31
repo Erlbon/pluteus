@@ -355,7 +355,7 @@ def test_the_extension_list_needs_no_login(music):
     answer = c.get("/rest/getOpenSubsonicExtensions.view", params={"f": "json"}).json()["subsonic-response"]
     assert answer["status"] == "ok" and answer["openSubsonicExtensions"][0]["name"] == "apiKeyAuthentication"
     root = ET.fromstring(c.get("/rest/getOpenSubsonicExtensions").text)
-    assert root.get("status") == "ok" and len(root.findall(NS + "openSubsonicExtensions")) == 2
+    assert root.get("status") == "ok" and len(root.findall(NS + "openSubsonicExtensions")) == 3
     assert code(c.get("/rest/ping.view", params={"f": "json"}).json()["subsonic-response"]) == 10      # everything else still does
 
 

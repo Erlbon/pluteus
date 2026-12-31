@@ -129,7 +129,7 @@ def file_handlers(*, cfg, lib, meta, make_thumb_in_turn) -> tuple:
     return cbz_page, thumb, download
 
 
-def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_notes, note_candidate, about_url, make_thumb_in_turn) -> list:
+def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_notes, note_candidate, about_url, make_thumb_in_turn, playlist_file_page) -> list:
     office_turns = asyncio.Semaphore(2)              # an Office file may take seconds and hundreds of MB: two at a time, the rest wait holding no thread
 
     @guarded("web")
@@ -154,7 +154,8 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
                 return streams.collect(path) if streams.is_stream_folder(path, listed) else None      # no second look at the folder
             found = await run_in_threadpool(stream_folder)
             if found and found[0]:
-                others = sum(1 for e in entries if not e.is_dir and not radio.is_radio_file(e.name))      # files the grid does not show
+                tiles = {s["parts"][0] for s in found[0] if len(s["parts"]) == 1}
+                others = sum(1 for e in entries if not e.is_dir and e.name not in tiles)      # files the grid does not show
                 return HTMLResponse(web.station_folder_page(root, parts, found[0], found[1], found[2], ctx_for(user), others=others,
                                                                    editable=root == UPLOADS_ROOT))
         if sort != "name" or desc:
@@ -452,6 +453,10 @@ def library_routes(*, cfg, lib, urls, meta, state, guarded, ctx_for, may_edit_no
             found = await run_in_threadpool(radio_view, user, root, parts, info)
             if found is not None:
                 return HTMLResponse(found[0], headers={"Content-Security-Policy": found[1]})
+            head = await run_in_threadpool(decoded_head, info)
+            page = await run_in_threadpool(playlist_file_page, user, root, parts, info, head[0]) if head else None
+            if page is not None:
+                return HTMLResponse(page)
         sheet = request.query_params.get("sheet", "")
         sheet = int(sheet) if sheet.isdigit() and len(sheet) < 6 else -1
         if kind in ("document", "sheet") and not as_text:

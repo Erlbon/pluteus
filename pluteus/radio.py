@@ -1,13 +1,15 @@
 """Radio stations kept as small text files: .m3u (a stream address, optionally with #EXTINF:-1,Name), .pls and .url.
 
-A file with at least one http(s) address opens in the radio player instead of the text viewer; a playlist of local music files,
-or an HLS manifest (.m3u8 with #EXT-X-), has no station in it and stays a plain text file. Only the text of the file is read here:
+A file with at least one http(s) address opens in the radio player instead of the text viewer. A playlist of local music files has no
+station in it: it opens as a playlist (playlists.py). An HLS manifest (.m3u8 with #EXT-X-) stays a plain text file. Only the text of the file is read here:
 pluteus never fetches the address, the browser plays it."""
 from __future__ import annotations
 
 import os
 import re
 from urllib.parse import urlsplit
+
+from . import kinds
 
 EXTENSIONS = (".m3u", ".m3u8", ".pls", ".url")
 MAX_STATIONS = 500
@@ -142,6 +144,22 @@ def _parse(text: str) -> list:
                     stations.append((name, _address(line), stream))
                 name = stream = ""
     return [(n, u, st) for n, u, st in stations if len(u) <= MAX_URL][:MAX_STATIONS]
+
+
+def parse_local(text: str) -> list:
+    """[(title, address)] of the music and video files an .m3u playlist names: every line that is no comment and no internet address and
+    ends like a media file, as it is written there. [] for a station file, a .pls or .url file, an HLS manifest and any other text."""
+    if "#EXT-X-" in text:
+        return []
+    found, title = [], ""
+    for line in (line.strip() for line in text.replace("\r", "\n").split("\n")):
+        if line.upper().startswith("#EXTINF"):
+            title = _name(line.partition(",")[2])
+        elif line and not line.startswith("#"):
+            if "://" not in line and kinds.kind_of(line) in ("audio", "video"):
+                found.append((title, line))
+            title = ""
+    return found
 
 
 def parse(text: str) -> list:

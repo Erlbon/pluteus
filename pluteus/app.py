@@ -35,7 +35,7 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  RedirectResponse, Response, StreamingResponse)
 from starlette.routing import Route
 
-from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, notes, opds, opds2, radio, relay, stationsave, streams, thumbs, textview, uploads, vault, web
+from . import aboutfiles, cast, castdevices, cbz, debuglog, ereader, fetchimage, keypath, kinds, m3uimport, markdown, mediainfo, notes, opds, opds2, playlists, radio, relay, stationsave, streams, thumbs, textview, uploads, vault, web
 from . import status as statuspage
 from .auth import Authenticator
 from .bodies import read_limited, read_place
@@ -812,7 +812,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         favourites = await run_in_threadpool(shelf_items, user, "favourite")
         stations = await run_in_threadpool(station_shortcuts, user)
         linked = await run_in_threadpool(linked_card, user)
-        return HTMLResponse(web.roots_page(lib.roots_for(user), ctx_for(user), recent, read_next, favourites, stations, linked))
+        lists = [(p["name"], urls.playlists(p["id"]), len(p["items"])) for p in await run_in_threadpool(state.playlists, user.name)]
+        return HTMLResponse(web.roots_page(lib.roots_for(user), ctx_for(user), recent, read_next, favourites, stations, linked, lists))
 
     @guarded("api")
     async def shelf(request: Request, user):
@@ -1079,10 +1080,14 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                     prefs["queue_subfolders"] = form["queue_subfolders"] == "yes"
                 if form.get("tap_turn") in ("topbottom", "leftright"):
                     prefs["tap_turn"] = form["tap_turn"]
+                if form.get("playlist_files") in ("yes", "no"):
+                    prefs["playlist_files"] = form["playlist_files"] == "yes"
             await run_in_threadpool(state.update_prefs, user.name, change)
+            await run_in_threadpool(playlists.update_copies, lib, state, cfg.upload_quota_mb, user)
             return RedirectResponse(urls.settings() + "?saved=1", 303)
         return HTMLResponse(web.settings_page(ctx_for(user), themes.names(), "saved" in request.query_params,
                                               stations=lib.uploads_enabled(user),
+                                              playlist_files=bool(state.get_prefs(user.name).get("playlist_files")),
                                               streams=bool(cfg.relay and lib.uploads_enabled(user) and vault_state["vault"] is not None)))
 
     # ---- personal upload folder: upload, new folder, rename, delete -----------------------------------------------
@@ -1601,7 +1606,8 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
               and chr(92) not in go and all(c >= " " for c in go))
         # the player in the shell plays radio streams, and the sound of a TV channel (hls.js, loaded when needed), from other servers:
         # this page may load media and reach stream servers (nothing else)
-        return HTMLResponse(web.shell_page(ctx_for(user), go if ok else urls.home()), headers={"Content-Security-Policy": IPTV_CSP})
+        return HTMLResponse(web.shell_page(ctx_for(user), go if ok else urls.home(),
+                                           playlists=not user.read_only and user.name != cfg.anonymous_user), headers={"Content-Security-Policy": IPTV_CSP})
 
     @guarded("web")
     async def queue(request: Request, user):
@@ -1643,8 +1649,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
                     if mix and e.name.lower().endswith(".m4b"):
                         continue
                     if not e.is_dir and kinds.kind_of(e.name) == "audio" and len(found) < 2000:
-                        item = {"title": os.path.splitext(e.name)[0], "url": urls.raw(root, e.parts),
-                                "view": urls.view(root, e.parts), "folder": lib.display_name(here[-1]) if here else root}
+                        item = playlists.track(lib, urls, root, e.parts)
                         about = about_for(here)
                         if about:                                  # the player bar's link: the note about the artist, album or author
                             item["page"], item["linkText"] = about, "About"
@@ -1900,6 +1905,7 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         kind = opds.ACQ_TYPE if any(not e.is_dir for e in shown) else opds.NAV_TYPE
         return Response(body, media_type=kind)
 
+    playlist_pages, playlist_file_page = playlists.playlist_routes(cfg=cfg, lib=lib, urls=urls, state=state, guarded=guarded, ctx_for=ctx_for)
     routes = [
         Route("/healthz", healthz),
         Route("/status", status_page),
@@ -1913,7 +1919,9 @@ def create_app(cfg: Config, config_path: str | None = None, reload_interval: flo
         Route("/dismiss/{root}/{path:path}", dismiss, methods=["POST"]),
         Route("/settings", settings, methods=["GET", "POST"]),
         *library_routes(cfg=cfg, lib=lib, urls=urls, meta=meta, state=state, guarded=guarded, ctx_for=ctx_for, may_edit_notes=may_edit_notes,
-                        note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn),
+                        note_candidate=note_candidate, about_url=about_url, make_thumb_in_turn=make_thumb_in_turn,
+                        playlist_file_page=playlist_file_page),
+        *playlist_pages,
         *link_routes(cfg=cfg, lib=lib, meta=meta, state=state, server_users=lambda: link_users["now"], users=lambda: auth.users, answer=answer,
                      make_thumb_in_turn=make_thumb_in_turn, guesses=FailureLimiter(max_per_ip=5), client_ip=limiter_ip),
         *linked_site,

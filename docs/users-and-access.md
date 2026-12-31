@@ -73,7 +73,7 @@ KOReader sync, Kobo sync and WebDAV.
 3. Copy the key into the app as the password, with the user name. The page shows the key only once.
 
 With a key, an app can only read the libraries. It cannot upload, change files or open the admin page. An app can still save its own
-data for the user: a reading position, a play queue and favourites.
+data for the user: a reading position, a play queue, favourites and playlists.
 
 Each user has one key. A new key stops the old one, so every app of that user then needs the new key. **Revoke the key** stops it at once.
 

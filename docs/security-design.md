@@ -107,7 +107,7 @@ is never followed.
 ## The shared anonymous login
 
 `anonymous_user` is one user for everyone without a login. Reading positions, shelves and bookmarks made through it are shared by all who use it. Its settings
-cannot be changed through the site.
+cannot be changed through the site, and it cannot keep playlists.
 
 ## Files and paths
 

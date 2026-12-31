@@ -125,6 +125,13 @@ class Urls:
     def manifest(self) -> str:
         return self.base + "/manifest.webmanifest"
 
+    def playlists(self, ident: int | None = None) -> str:
+        """The page of all playlists, or of one."""
+        return self.base + "/playlists" + ("" if ident is None else "/%d" % ident)
+
+    def playlists_api(self, ident: int | None = None) -> str:
+        return self.base + "/api/playlists" + ("" if ident is None else "/%d" % ident)
+
     def settings(self) -> str:
         return self.base + "/settings"
 

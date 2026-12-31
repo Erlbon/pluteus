@@ -1,20 +1,21 @@
-"""A read-only subset of the Subsonic / OpenSubsonic API, so that existing music apps (and Android Auto through them) can
-browse and play the audio files of the library.
+"""A subset of the Subsonic / OpenSubsonic API, so that existing music apps (and Android Auto through them) can
+browse and play the audio files of the library. The library is only read; stars, the play queue and playlists are the user's own and can be changed.
 
 Turned on with `subsonic = true` in [server]. Music apps see only the libraries ticked for them on the admin page
 (`subsonic = false` on a [[roots]] entry and `subsonic_uploads = false` leave one out), and only where the user may open them. The API lives under /rest/NAME(.view). What is supported: ping, folders,
 folder browsing (getIndexes / getMusicDirectory), the tag-style browsing most apps use (getArtists / getArtist / getAlbum,
 read from the folders: the artists are the folders at the library's artist_level, their albums the folders inside them that hold
 songs), album lists, a simple search, cover art, stream and download. Everything else
-that an app may ask for at start-up (playlists, genres, ...) is answered with an empty result. Stars are the user's
+that an app may ask for at start-up (genres, ...) is answered with an empty result. Stars are the user's
 Favourites shelf (star, unstar, getStarred2, the `starred` album list, and `starred` with the time of the star on songs, albums and
 artists; a starred top folder is an artist), and lyrics come as OpenSubsonic songLyrics. `musicFolderId` limits every list that takes it,
 and a cover asked for with `size` is scaled down (Pillow, cached with the /thumb pictures). A saved play queue
 (savePlayQueue / getPlayQueue, one per user) lets another device resume, and `recent` albums come from the saved positions.
+Playlists (getPlaylists, getPlaylist, createPlaylist, updatePlaylist, deletePlaylist) are the ones of the web pages (playlists.py).
 
 Login: every user may have ONE app key (made on the admin page). It works as an OpenSubsonic API key (`apiKey`), as the
 password in the salted-token login (`u`, `t`, `s`) and as the legacy `p` password. The real password is also accepted as `p`.
-The key opens nothing but this read-only API. Failed logins count against the same throttle as the web login.
+The key opens nothing but this API. Failed logins count against the same throttle as the web login.
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from xml.sax.saxutils import escape, quoteattr
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, PlainTextResponse, Response
 
-from . import __version__, aboutfiles, kinds, markdown, mediainfo, notes, radio, textview, thumbs
+from . import __version__, aboutfiles, kinds, markdown, mediainfo, notes, playlists, radio, textview, thumbs
 from .auth import verify_password
 from .bodies import read_limited
 from .config import MAX_ARTIST_LEVEL, UPLOADS_ROOT
@@ -52,6 +53,10 @@ _LAYOUT_SECONDS = 60
 RADIO_FOLDER = "radio"          # a top-level folder of station files (.m3u): not an artist, left out of the music lists
 _ALBUM_CACHE_SECONDS = 120
 MAX_RUNS = 64                   # paging places kept at once (one per user, library, app and list); the oldest goes first
+MAX_POST = 16384                # bytes of a call sent as a form
+MAX_POST_SONGS = 1024 * 1024      # a call that names the songs of a whole playlist or queue
+_SONG_CALLS = {"createplaylist", "updateplaylist", "saveplayqueue"}
+_SEVERAL = ("songId", "songIdToAdd", "songIndexToRemove")      # parameters that a call may repeat, besides the ids
 MAX_ID = 8192                   # characters of an id: far more than the longest path gives
 UNKNOWN_LISTS = {"highest", "frequent", "byYear", "byGenre", "newest"}      # each would need every folder opened
 _DUMMY_SECRET = "no app key: this text only makes a wrong name cost as much as a wrong token"
@@ -229,10 +234,12 @@ class Subsonic:
             "startscan": self.scan_status, "star": self.star, "unstar": self.unstar, "getstarred": self.starred,
             "getstarred2": self.starred2, "getlyricsbysongid": self.lyrics_by_id, "getinternetradiostations": self.radio_stations,
             "getartistinfo2": self.artist_info2, "getartistinfo": self.artist_info,
+            "getplaylists": self.get_playlists, "getplaylist": self.get_playlist, "createplaylist": self.create_playlist,
+            "updateplaylist": self.update_playlist, "deleteplaylist": self.delete_playlist,
             "getplayqueue": self.get_play_queue, "saveplayqueue": self.save_play_queue, "tokeninfo": self.token_info,
         }
         self.empty = {
-            "getplaylists": "playlists", "getlyrics": "lyrics", "getgenres": "genres",
+            "getlyrics": "lyrics", "getgenres": "genres",
             "getnowplaying": "nowPlaying",
             "getalbuminfo": "albumInfo", "getalbuminfo2": "albumInfo", "gettopsongs": "topSongs",
             "getsimilarsongs": "similarSongs", "getsimilarsongs2": "similarSongs2", "getpodcasts": "podcasts",
@@ -243,24 +250,25 @@ class Subsonic:
 
     # ---- entry point ---------------------------------------------------------------------------------------------------
     async def handle(self, request) -> Response:
+        name = request.path_params["name"].lower()
+        name = name[:-5] if name.endswith(".view") else name
         params = dict(request.query_params)
-        ids = [v for k, v in request.query_params.multi_items() if k in ("id", "albumId", "artistId")]       # star sends several
+        pairs = request.query_params.multi_items()
         if request.method == "POST":
-            raw = await read_limited(request, 16384)
+            raw = await read_limited(request, MAX_POST_SONGS if name in _SONG_CALLS else MAX_POST)
             if raw is None:
                 return render(envelope(error=ApiError(0, "The request is too large.")), "json" if params.get("f") == "json" else "xml")
             from urllib.parse import parse_qsl
-            pairs = parse_qsl(raw.decode("utf-8", "replace"), keep_blank_values=True)
-            params.update(dict(pairs))
-            ids += [v for k, v in pairs if k in ("id", "albumId", "artistId")]
-        params["_ids"] = ids
+            sent = parse_qsl(raw.decode("utf-8", "replace"), keep_blank_values=True)
+            params.update(dict(sent))
+            pairs += sent
+        params["_ids"] = [v for k, v in pairs if k in ("id", "albumId", "artistId")]       # star sends several
+        params["_several"] = {key: [v for k, v in pairs if k == key] for key in _SEVERAL}
         proxied = self.cfg.trust_proxy
         scheme = (request.headers.get("x-forwarded-proto", "") if proxied else "").split(",")[0].strip() or request.url.scheme
         host = (request.headers.get("x-forwarded-host", "") if proxied else "").split(",")[0].strip() or request.headers.get("host", "")
         params["_origin"] = ("%s://%s%s" % (scheme, host, self.cfg.base_path)) if host else ""
         fmt = "json" if params.get("f") == "json" else "xml"
-        name = request.path_params["name"].lower()
-        name = name[:-5] if name.endswith(".view") else name
         if name == "getopensubsonicextensions":                       # public by the OpenSubsonic rules: an app asks before it logs in
             return render(envelope(self.extensions(None, params)), fmt)
         try:
@@ -730,7 +738,8 @@ class Subsonic:
 
     def extensions(self, user, p):
         """Answered without a login (see handle): `user` is None here."""
-        return {"openSubsonicExtensions": [{"name": "apiKeyAuthentication", "versions": [1]}, {"name": "songLyrics", "versions": [1]}]}
+        return {"openSubsonicExtensions": [{"name": "apiKeyAuthentication", "versions": [1]}, {"name": "songLyrics", "versions": [1]},
+                                           {"name": "formPost", "versions": [1]}]}
 
     def token_info(self, user, p):
         """Part of apiKeyAuthentication: who an API key belongs to."""
@@ -1046,6 +1055,129 @@ class Subsonic:
             out.append((row["root"], SimpleNamespace(parts=parts[:-1], name=parts[-2], mtime=row["updated"])))
         return out[offset:offset + size]
 
+    # ---- playlists: the same ones as on the web pages. An app sees the songs in the libraries music apps may see; what else is in a list (a
+    # video, a song of another library) it is not told about, and it stays in the list when the app changes it ---------------------------
+    @staticmethod
+    def _missing(p, key: str) -> str:
+        if not p.get(key):
+            raise ApiError(10, "Required parameter is missing.")
+        return p[key]
+
+    def _own_playlist(self, user, value: str) -> dict:
+        found = self.state.playlist(user.name, int(value)) if is_number(value) else None
+        if found is None:
+            raise ApiError(70, "The requested data was not found.")
+        return found
+
+    def _for_apps(self, user, items) -> list:
+        """The places in the list of the songs an app may know of (by name and library: no file is looked at)."""
+        roots = {r.name for r in self._roots(user)}
+        return [i for i, (root, parts) in enumerate(items) if root in roots and kinds.kind_of(parts[-1]) == "audio"]
+
+    def _in_app(self, user, items) -> list:
+        """[(place in the list, root, parts, FileInfo)] of the songs of a list the app gets to see: those that open now."""
+        places = self._for_apps(user, items)
+        return [(places[i], root, parts, info) for i, root, parts, info in playlists.open_now(self.lib, user, [items[i] for i in places])]
+
+    def _song_ids(self, user, values) -> list:
+        """[(root, parts)] of the song ids an app sends, those this user can open."""
+        found = []
+        for value in values:
+            try:
+                root, parts = read_id(value)
+            except ApiError:
+                continue
+            if parts:
+                found.append((root, parts))
+        self._fits(found)
+        return [(root, parts) for _, root, parts, _ in self._in_app(user, found)]
+
+    def _fits(self, items) -> None:
+        if len(items) > self.state.MAX_PLAYLIST_ITEMS:
+            raise ApiError(0, "A playlist can hold %d songs." % self.state.MAX_PLAYLIST_ITEMS)
+
+    def _playlist_item(self, user, playlist: dict, count: int, duration: int = 0) -> dict:
+        return {"id": str(playlist["id"]), "name": playlist["name"], "comment": playlist["comment"], "owner": user.name, "public": False,
+                "songCount": count, "duration": duration, "created": _iso(playlist["created"]), "changed": _iso(playlist["changed"])}
+
+    def get_playlists(self, user, p):
+        """The number of songs is as they are kept; a song that is gone shows when the list is opened. No length: that takes the tags of each song."""
+        if p.get("username", user.name) != user.name:
+            raise ApiError(50, "User is not authorized for the given operation.")
+        return {"playlists": {"playlist": [self._playlist_item(user, one, len(self._for_apps(user, one["items"]))) for one in self.state.playlists(user.name)]}}
+
+    def _with_songs(self, user, playlist: dict) -> dict:
+        entries = [(root, SimpleNamespace(parts=parts, name=info.name, path=info.path, size=info.size, mtime=info.mtime))
+                   for _, root, parts, info in self._in_app(user, playlist["items"])]
+        songs = [self._song(root, entry, tags) for (root, entry), tags in zip(entries, self._tags_many([entry for _, entry in entries]))]
+        self._mark_stars(user, songs)
+        return {"playlist": {**self._playlist_item(user, playlist, len(songs), sum(s["duration"] or 0 for s in songs)), "entry": songs}}
+
+    def get_playlist(self, user, p):
+        return self._with_songs(user, self._own_playlist(user, self._missing(p, "id")))
+
+    def _may_change(self, user) -> None:
+        if user.read_only:
+            raise ApiError(50, "User is not authorized for the given operation.")
+
+    def _edit(self, user, value: str, p, make) -> int:
+        """Change the name and comment as `p` says, and the songs to what `make(items)` gives. It looks at files, so it runs before the list is
+        locked, and again when the list was changed meanwhile."""
+        for _ in range(5):
+            playlist = self._own_playlist(user, value)
+            after, fresh = make(playlist["items"]), []
+            self._fits(after)
+
+            def change(now):
+                if now["items"] == playlist["items"]:
+                    fresh.append(True)
+                    now["items"] = after
+                    now["name"] = playlists.clean_name(p.get("name")) or now["name"]
+                    if "comment" in p:
+                        now["comment"] = clean(p["comment"])[:1000]
+            self.state.playlist_change(user.name, playlist["id"], change)
+            if fresh:
+                playlists.update_copies(self.lib, self.state, self.cfg.upload_quota_mb, user)
+                return playlist["id"]
+        raise ApiError(0, "The playlist is being changed by another app. Try again.")
+
+    def create_playlist(self, user, p):
+        """A new list from `name`, or, with `playlistId`, all songs of a list replaced."""
+        self._may_change(user)
+        songs = self._song_ids(user, p["_several"]["songId"])
+        if p.get("playlistId"):
+            def make(items):
+                known = {i for i, *_ in self._in_app(user, items)}
+                return songs + [item for i, item in enumerate(items) if i not in known]
+            ident = self._edit(user, p["playlistId"], p, make)
+        else:
+            name = playlists.clean_name(p.get("name"))
+            if not name:
+                raise ApiError(10, "Required parameter is missing.")
+            ident = self.state.playlist_create(user.name, name, songs)
+            if ident is None:
+                raise ApiError(0, "You have as many playlists as this server keeps for a user.")
+            playlists.update_copies(self.lib, self.state, self.cfg.upload_quota_mb, user)
+        return self._with_songs(user, self.state.playlist(user.name, ident))
+
+    def update_playlist(self, user, p):
+        self._may_change(user)
+        added = self._song_ids(user, p["_several"]["songIdToAdd"])
+        numbers = {int(v) for v in p["_several"]["songIndexToRemove"] if is_number(v)}
+
+        def make(items):
+            seen = [i for i, *_ in self._in_app(user, items)] if numbers else []       # the app counts in the list it was given
+            gone = {seen[n] for n in numbers if n < len(seen)}
+            return [item for i, item in enumerate(items) if i not in gone] + added
+        self._edit(user, self._missing(p, "playlistId"), p, make)
+        return {}
+
+    def delete_playlist(self, user, p):
+        self._may_change(user)
+        self.state.playlist_delete(user.name, self._own_playlist(user, self._missing(p, "id"))["id"])
+        playlists.update_copies(self.lib, self.state, self.cfg.upload_quota_mb, user)
+        return {}
+
     # ---- the play queue (resume on another device): one saved queue per user, replaced by every savePlayQueue ------------------------
     def save_play_queue(self, user, p):
         ids = []
@@ -1219,9 +1351,9 @@ class Subsonic:
         return {"searchResult2": self._search_result(user, p)}
 
     def user_info(self, user, p):
-        roles = {r: False for r in ("adminRole", "settingsRole", "uploadRole", "playlistRole", "coverArtRole", "commentRole",
+        roles = {r: False for r in ("adminRole", "settingsRole", "uploadRole", "coverArtRole", "commentRole",
                                     "podcastRole", "jukeboxRole", "shareRole", "videoConversionRole")}
-        return {"user": {"username": user.name, "scrobblingEnabled": False, **roles, "downloadRole": True, "streamRole": True,
+        return {"user": {"username": user.name, "scrobblingEnabled": False, **roles, "playlistRole": not user.read_only, "downloadRole": True, "streamRole": True,
                          "folder": list(range(1, len(self._roots(user)) + 1))}}
 
     def _file_response(self, user, p, attachment: bool):

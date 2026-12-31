@@ -151,10 +151,12 @@ for the new quota, after or next to the relay.
 
 ## 3. Playlists
 
-A queue is already there (Play all, the player bar). Still to do: saved playlists per user in the state database; the option to mirror them
-as `.m3u` files in the upload folder (`Playlists/`), one way; the Subsonic playlist calls (`getPlaylists`, `getPlaylist`, `createPlaylist`,
-`updatePlaylist`, `deletePlaylist`) so Tempo and Android Auto get them; hand-dropped `.m3u` files with relative paths opening as playlists;
-a visible queue list (see, reorder, remove).
+**Built, not released yet:** saved playlists per user in the state database; copies of them as `.m3u` files in the upload folder
+(`Playlists/`), one way, off until the user turns them on in Settings; the Subsonic playlist calls (`getPlaylists`, `getPlaylist`,
+`createPlaylist`, `updatePlaylist`, `deletePlaylist`); hand-dropped `.m3u` files with relative paths open as playlists; a queue list in the
+player bar (see, reorder, remove, save as a playlist).
+
+Still to do: try it with a real app (Tempo, Android Auto).
 
 ## 4. Notes in folders (Markdown)
 
